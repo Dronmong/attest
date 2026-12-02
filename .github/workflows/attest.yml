@@ -9,8 +9,12 @@ permissions:
 jobs:
   verify:
     name: Check approved contracts
+    # This repository smoke check builds Attest itself, so only trusted branches run it.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      ATTEST_SANDBOX: docker
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,8 +27,11 @@ jobs:
           lean_version=$(cat lean/lean-toolchain)
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "$lean_version"
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-          uv tool install --python 3.12 .
+          docker pull ubuntu:24.04
+          uv tool install --python 3.12 --managed-python .
       - name: Build Lean library
         run: attest setup
+      - name: Test Linux isolation
+        run: uv run --python 3.12 --managed-python pytest -q tests/test_linux_sandbox.py
       - name: Verify approved Python functions with Lean
         run: attest ci --repo examples/ci --require-proofs
