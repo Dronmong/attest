@@ -9,7 +9,7 @@ from typing import Any
 
 from ..lean.oracle import Oracle, OracleVerdict
 from ..pytypes import STRING_ALPHABET, Domain, PyType, exhaustive, fit_domain, parse_type, random_cases, shrink_candidates, show
-from ..records import Contract, LeanModel, TestRun, TranslationCheck, Witness
+from ..records import Contract, LeanModel, Snapshot, TestRun, TranslationCheck, Witness
 from .pyrunner import PyOutcome, PyRunner
 
 
@@ -38,12 +38,13 @@ class CaseResult:
 
 class Evidence:
     def __init__(self, contract: Contract, source_path: Path, model: LeanModel | None, build_root: Path,
-                 cfg: EvidenceConfig | None = None, oracle_runner=None):
+                 cfg: EvidenceConfig | None = None, oracle_runner=None, *, snapshot: Snapshot | None = None):
         self.contract = contract
         self.cfg = cfg or EvidenceConfig()
         self.types: list[PyType] = [parse_type(p.py_type) for p in contract.signature.params]
         self.return_type = parse_type(contract.signature.returns)
         self.source_path = source_path
+        self.snapshot = snapshot
         self.model = model
         self.oracle = Oracle(contract, model, build_root, runner=oracle_runner)
         self.cache: dict[str, CaseResult] = {}
@@ -71,7 +72,7 @@ class Evidence:
             todo = inside
         if todo:
             with PyRunner(self.source_path, self.contract.function, self.types, timeout=self.cfg.timeout,
-                          return_type=self.return_type) as r:
+                          return_type=self.return_type, snapshot=self.snapshot) as r:
                 outs = r.run(todo)
             verdicts = self.oracle.evaluate([(o.args, o.out if o.ok else None, not o.timeout) for o in outs])
             for o, v in zip(outs, verdicts):

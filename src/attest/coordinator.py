@@ -24,6 +24,7 @@ import anyio
 from . import pipeline
 from .agents import spec
 from .agents.coding import CodingAdapter, ScriptedCoder, SdkCoder, make_worktree
+from .agents.llm import Conversation
 from .agents.session import approved_examples, make_asker, settle
 from .evidence.engine import EvidenceConfig
 from .pytypes import UnsupportedType, parse_type, show_args
@@ -106,8 +107,10 @@ def build(store: Store, task: Task, *, agent: str = "scripted", answers: Optiona
           cfg: EvidenceConfig | None = None, simulated_user: bool = False, ensemble: int = 1,
           variant: str = "parallel", cross_vendor: bool = False, reuse_specs: bool = False,
           spec_vendor: str = "claude", asker: Asker | None = None):
-    """variant: "parallel" (independent spec agent alongside coding), "sequential" (independent spec agent
-    after coding), or "single" (a fresh contract draft given the implementation as a baseline)."""
+    """Run independent agents, a separate code-visible drafter, or the same-session evaluation baseline."""
+    same_session = variant == "same-session"
+    if same_session and (agent != "sdk" or spec_vendor != "claude" or cross_vendor or ensemble != 1):
+        raise ValueError("the same-session baseline requires a single Claude SDK coder and drafter")
     cfg = cfg or EvidenceConfig()
     run_id = store.new_run_id()
     rd = store.run_dir(run_id)
@@ -120,9 +123,10 @@ def build(store: Store, task: Task, *, agent: str = "scripted", answers: Optiona
 
     log = EventLog(rd / "events.jsonl", echo=echo)
     terminal.rule(f"build {task.function}")
-    log("run_started", mode="build", task=task.task_id, agent=agent)
+    log("run_started", mode="build", task=task.task_id, agent=agent, variant=variant)
 
     worktree = make_worktree(store.root, run_id, task.project)
+    conversation = Conversation(worktree) if same_session else None
     baseline = (worktree / task.target_file).read_bytes() if task.workspace else None
     if agent == "scripted":
         coder: CodingAdapter = ScriptedCoder(worktree, task.target_file, task.function, task.scripted)
@@ -130,7 +134,9 @@ def build(store: Store, task: Task, *, agent: str = "scripted", answers: Optiona
         from .agents.codex import CodexCoder
         coder = CodexCoder(worktree, task.target_file, task.function, store.root / "llm-cache", replay, log=log)
     else:
-        coder = SdkCoder(worktree, task.target_file, task.function, store.root / "llm-cache", replay, log=log)
+        options = {"conversation": conversation} if conversation else {}
+        coder = SdkCoder(worktree, task.target_file, task.function, store.root / "llm-cache", replay,
+                         log=log, **options)
 
     bundle = EvidenceBundle(
         brief=task.brief, signature=task.signature.render() + ": ..." + task.signature.record_context(),
@@ -144,7 +150,7 @@ def build(store: Store, task: Task, *, agent: str = "scripted", answers: Optiona
 
     async def spec_job():
         b = bundle
-        if variant in ("sequential", "single"):
+        if variant in ("sequential", "single", "same-session"):
             while not state["coding_done"]:
                 await anyio.sleep(0.1)
         if variant == "single":
@@ -154,6 +160,7 @@ def build(store: Store, task: Task, *, agent: str = "scripted", answers: Optiona
                                           + code + "\n```"}).finalize()
         state["bundle"] = b
         log("job_started", job="spec", bundle=b.hash, variant=variant)
+        request_hash = continued_from = None
         if spec_vendor == "codex":
             from .agents.codex import draft_contract_codex
             c = await anyio.to_thread.run_sync(
@@ -162,20 +169,24 @@ def build(store: Store, task: Task, *, agent: str = "scripted", answers: Optiona
                 raise RuntimeError("the independent Codex drafter did not produce an accepted contract")
             spec_cost, replayed = 0.0, replay
         else:
+            options = ({"conversation": conversation, "implementation": state["snapshot"].source}
+                       if conversation else {})
             c, sess, request = await anyio.to_thread.run_sync(
-                lambda: spec.draft_contract(b, task.signature, store.root / "llm-cache", replay=replay))
+                lambda: spec.draft_contract(b, task.signature, store.root / "llm-cache", replay=replay, **options))
             if variant == "single":
                 c = c.model_copy(update={"drafted_by": c.drafted_by + " (saw the implementation)"})
             (rd / "spec-request.json").write_text(json.dumps(request, indent=2), encoding="utf-8")
             (rd / "spec-transcript.json").write_text(json.dumps(sess.transcript, indent=2, default=str), encoding="utf-8")
             spec_cost, replayed = sess.cost_usd, sess.replayed
+            request_hash, continued_from = sess.request_hash, sess.continued_from
         if ensemble > 1 or cross_vendor:
             from .agents.session import with_ensemble
             c = await anyio.to_thread.run_sync(lambda: with_ensemble(store, c, bundle, task.signature, ensemble,
                                                                      replay=replay, log=log,
                                                                      cross_vendor=cross_vendor))
         log("spec_draft_ready", job="spec", contract=c.revision, questions=len(c.open_questions),
-            cost_usd=spec_cost, replayed=replayed, coding_done=state["coding_done"], vendor=spec_vendor)
+            cost_usd=spec_cost, replayed=replayed, coding_done=state["coding_done"], vendor=spec_vendor,
+            request_hash=request_hash, continued_from=continued_from)
         state["spec_cost"] = spec_cost
         state["draft"] = c
 
@@ -192,7 +203,7 @@ def build(store: Store, task: Task, *, agent: str = "scripted", answers: Optiona
             await anyio.sleep(0.2)
         c, approved = await anyio.to_thread.run_sync(lambda: settle(
             store, run_id, state["draft"], asker, log, rule_context=spec.render_bundle(state.get("bundle", bundle)),
-            rule_replay=replay))
+            rule_replay=replay, conversation=conversation))
         for d in store.decisions(task.function):
             if d.run_id == run_id:
                 state["requirements"].append(f"For {show_args(task.function, d.args)}, return "
@@ -210,11 +221,13 @@ def build(store: Store, task: Task, *, agent: str = "scripted", answers: Optiona
             tg.start_soon(settle_job)
 
     anyio.run(main)
+    snapshot: Snapshot = state["snapshot"]
+    if same_session and coder.snapshot(snapshot.label).revision != snapshot.revision:
+        raise RuntimeError("the candidate changed during contract drafting or review")
     contract: Contract = state["contract"]
     approved: bool = state["approved"]
     store.save_contract(contract, approved=approved, source=store.repo / task.target_file)
     log("contract_frozen", contract=contract.revision)
-    snapshot: Snapshot = state["snapshot"]
     if state["requirements"]:
         log("requirements_sent", job="coding", count=len(state["requirements"]), source=snapshot.revision,
             before_handoff=False)
@@ -243,7 +256,7 @@ def build(store: Store, task: Task, *, agent: str = "scripted", answers: Optiona
             terminal.console.print(f"  [magenta]unsupported:[/magenta] {u} [dim](testing evidence only)[/dim]")
         log("check_round", round=rnd, source=snapshot.revision, contract=contract.revision)
         out = finish(store, run_id, Path(snapshot.path), snapshot, contract, model, approved, cfg, prove,
-                     proof_agent, log, unsupported)
+                     proof_agent, log, unsupported, approval_source=store.repo / task.target_file if task.workspace else None)
         terminal.result(out.result, contract)
         if out.result.verdict != "violation" or rnd == max_rounds:
             break
@@ -254,8 +267,9 @@ def build(store: Store, task: Task, *, agent: str = "scripted", answers: Optiona
         terminal.console.print("  [bold]→ coding agent[/bold] " + fb.splitlines()[1])
         snapshot = coder.fix(fb, state["requirements"])
         log("snapshot_handoff", job="coding", source=snapshot.revision, label=snapshot.label)
+    rule_cost = sum(e["cost_usd"] for e in log.events() if e["event"] == "rule_session")
     log("run_finished", verdict=out.result.verdict if out else "error",
-        cost_usd=round(state.get("spec_cost", 0) + coder.cost_usd, 4))
+        cost_usd=round(state.get("spec_cost", 0) + coder.cost_usd + rule_cost, 4))
     timeline(log)
     if out is not None:
         from .workflow import save_report
@@ -264,7 +278,8 @@ def build(store: Store, task: Task, *, agent: str = "scripted", answers: Optiona
         if baseline is not None:
             from .handoff import save
             try:
-                out.patch_path = save(rd, task.target_file, baseline, snapshot, store.decisions(task.function))
+                out.patch_path = save(rd, task.target_file, baseline, snapshot, store.decisions(task.function),
+                                      workspace=store.repo)
             except (OSError, ValueError, subprocess.SubprocessError) as e:
                 log("patch_unavailable", detail=str(e))
                 terminal.console.print(f"  Patch unavailable · {e}", style="yellow", markup=False)

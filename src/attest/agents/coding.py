@@ -14,7 +14,8 @@ import shutil
 from pathlib import Path
 
 from ..records import Signature, Snapshot, sha
-from .llm import DEFAULT_MODEL, run_session
+from ..sources import snapshot_of
+from .llm import DEFAULT_MODEL, Conversation, run_session
 
 
 class CodingAdapter:
@@ -32,8 +33,9 @@ class CodingAdapter:
         return self.worktree / self.target_file
 
     def snapshot(self, label: str) -> Snapshot:
-        src = self.target.read_text(encoding="utf-8") if self.target.exists() else ""
-        return Snapshot(path=str(self.target), function=self.function, source=src, label=label).finalize()
+        if self.target.exists():
+            return snapshot_of(self.target, self.function, label, boundary=self.worktree)
+        return Snapshot(path=str(self.target), function=self.function, source="", label=label).finalize()
 
     def start(self, brief: str, sig: Signature, requirements: list[str]) -> Snapshot:  # pragma: no cover
         raise NotImplementedError
@@ -76,12 +78,13 @@ class SdkCoder(CodingAdapter):
     label = "Claude Agent SDK coding agent"
 
     def __init__(self, worktree: Path, target_file: str, function: str, cache_dir: Path, replay: bool,
-                 model: str = DEFAULT_MODEL, log=None):
+                 model: str = DEFAULT_MODEL, log=None, *, conversation: Conversation | None = None):
         super().__init__(worktree, target_file, function)
         self.cache_dir = cache_dir
         self.replay = replay
         self.model = model
         self.log = log
+        self.conversation = conversation
         self.history: list[str] = []
 
     def _session(self, prompt: str, why: str) -> Snapshot:
@@ -89,7 +92,8 @@ class SdkCoder(CodingAdapter):
         salt = sha({"before": before, "history": self.history})
         sess = run_session(self.cache_dir, "coder", CODER_SYSTEM, prompt, model=self.model, effort="high",
                            max_turns=30, replay=self.replay, builtin_tools=["Read", "Write", "Edit", "Glob", "Grep"],
-                           cwd=self.worktree, permission_mode="acceptEdits", cache_salt=salt)
+                           cwd=self.worktree, permission_mode="acceptEdits", cache_salt=salt,
+                           conversation=self.conversation)
         files = self.cache_dir / f"coder-{sess.request_hash}-files.json"
         if sess.replayed:
             content = json.loads(files.read_text(encoding="utf-8"))[self.target_file]
@@ -101,7 +105,8 @@ class SdkCoder(CodingAdapter):
         self.history.append(prompt)
         self.revision += 1
         if self.log:
-            self.log("coder_session", why=why, turns=sess.turns, cost_usd=sess.cost_usd, replayed=sess.replayed)
+            self.log("coder_session", why=why, turns=sess.turns, cost_usd=sess.cost_usd, replayed=sess.replayed,
+                     request_hash=sess.request_hash, continued_from=sess.continued_from)
         return self.snapshot(f"agent revision {self.revision} ({why})")
 
     def start(self, brief, sig, requirements):

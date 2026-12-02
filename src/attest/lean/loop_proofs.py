@@ -7,8 +7,9 @@ import re
 from dataclasses import dataclass
 
 from ..pysource import find_function
-from ..pytypes import PyType
+from ..pytypes import INT, PyType
 from ..records import Contract, LeanModel, Snapshot
+from . import pair_search
 from .gate import lean_ident
 from .templates import Lemma, ProofAttempt, Sig
 
@@ -58,6 +59,30 @@ def _append(stmt: ast.stmt, name: str) -> ast.expr | None:
     return None
 
 
+def _assignment(stmt: ast.stmt) -> tuple[str, ast.expr] | None:
+    match stmt:
+        case (ast.Assign(targets=[ast.Name(id=name)], value=value)
+              | ast.AnnAssign(target=ast.Name(id=name), value=value)
+              | ast.AugAssign(target=ast.Name(id=name), value=value)) if value is not None:
+            return name, value
+    return None
+
+
+def _integer_seed(stmt: ast.stmt, name: str) -> bool:
+    if isinstance(stmt, ast.AugAssign) or (assignment := _assignment(stmt)) is None or assignment[0] != name:
+        return False
+    value = assignment[1]
+    if isinstance(value, ast.UnaryOp) and isinstance(value.op, (ast.UAdd, ast.USub)):
+        value = value.operand
+    return isinstance(value, ast.Constant) and type(value.value) is int
+
+
+def _entry_guards(statements: list[ast.stmt]) -> bool:
+    return all(isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)
+               or isinstance(stmt, ast.If) and not stmt.orelse and all(isinstance(s, ast.Return) for s in stmt.body)
+               for stmt in statements)
+
+
 def _adjacent(iterable: ast.expr, item: ast.expr, source: str, index: str) -> bool:
     match iterable, item:
         case (ast.Call(func=ast.Name(id="range"),
@@ -71,40 +96,54 @@ def _adjacent(iterable: ast.expr, item: ast.expr, source: str, index: str) -> bo
     return False
 
 
-def plan_for(snapshot: Snapshot, model: LeanModel, contract: Contract) -> LoopProof | None:
+def plan_for(snapshot: Snapshot, model: LeanModel, contract: Contract, *, stem: str = "attest_induct") -> LoopProof | None:
     if model.provenance != "py2lean" or model.uses_named_errors or model.source_revision != snapshot.revision:
         return None
     compiled = re.findall(r"^def (loop_\d+) [^\n]+\n(.*?)\npartial_fixpoint$", model.text, re.MULTILINE | re.DOTALL)
-    if len(compiled) != 1:
+    if len(compiled) not in (1, 2):
         return None
     sig = Sig.of(contract)
-    if len(sig.types) != 1 or sig.types[0].kind != "list" or sig.ret.kind != "list":
+    statements = find_function(snapshot.source, snapshot.function).body
+    reserved = {c.id for c in contract.pre + contract.post}
+    while any(f"{stem}_{part}" in reserved for part in ("step", "root", "pairs", "inner", "outer")):
+        stem += "x"
+    if len(compiled) == 2:
+        if len(statements) < 2 or not _entry_guards(statements[:-2]):
+            return None
+        inner, outer = compiled[0][0], compiled[1][0]
+        lemmas = pair_search.plan(statements[-2], statements[-1], (inner, outer), sig, stem)
+        return LoopProof("pair search", sig.names[0], lemmas) if lemmas else None
+    if len(sig.types) != 1 or sig.types[0].kind != "list":
         return None
     source = sig.py_names[0]
-    statements = find_function(snapshot.source, snapshot.function).body
+    loop, body = compiled[0]
+    stateful = _scalar_plan(statements, loop, body, sig, stem)
+    if stateful is not None:
+        return stateful
+    if sig.ret.kind != "list":
+        return None
     match statements:
-        case [*before, init, ast.For(target=ast.Name(id=element), iter=iterable, body=[step], orelse=[]),
+        case [*before, init, ast.For(target=ast.Name(id=element), iter=iterable, body=steps, orelse=[]),
               ast.Return(value=ast.Name(id=accumulator))]:
             if not _empty_accumulator(init, accumulator) or len({source, element, accumulator}) != 3:
                 return None
         case _:
             return None
-    if any(not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)
-                or isinstance(stmt, ast.If) and not stmt.orelse and all(isinstance(s, ast.Return) for s in stmt.body))
-           for stmt in before):
+    if not _entry_guards(before):
         return None
 
-    loop, body = compiled[0]
-    reserved = {c.id for c in contract.pre + contract.post}
-    stem = "attest_induct"
-    while {stem + "_step", stem + "_root"} & reserved:
-        stem += "x"
+    direct = isinstance(iterable, ast.Name) and iterable.id == source and "| .error" not in body
+    if direct and sig.ret == sig.types[0] and _dedupe_steps(steps, element, accumulator):
+        return _dedupe_proof(loop, sig, stem)
+    if len(steps) != 1:
+        return None
+    step = steps[0]
     if (value := _append(step, accumulator)) is not None and _adjacent(iterable, value, source, element):
         elem = sig.types[0].args[0]
         if sig.ret.args[0] == PyType("tuple", (elem, elem)):
             return _adjacent_proof(loop, sig, stem)
 
-    if not isinstance(iterable, ast.Name) or iterable.id != source or "| .error" in body:
+    if not direct:
         return None
     condition = None
     predicate_expr = None
@@ -126,6 +165,138 @@ def plan_for(snapshot: Snapshot, model: LeanModel, contract: Contract) -> LoopPr
     if len(append) != 1 or lean_ident(element) in {"attestFixed", "attestRest", "attestAcc", "attestIH", "attestKeep"}:
         return None
     return _map_proof(loop, sig, stem, lean_ident(element), append[0], condition)
+
+
+def _dedupe_steps(steps: list[ast.stmt], element: str, output: str) -> bool:
+    match steps:
+        case [ast.If(test=guard, body=[append], orelse=[])]:
+            comparison = ast.NotIn
+        case [ast.If(test=guard, body=[ast.Continue()], orelse=[]), append]:
+            comparison = ast.In
+        case _:
+            return False
+    item = _append(append, output)
+    match guard:
+        case ast.Compare(left=ast.Name(id=value), ops=[op], comparators=[ast.Name(id=seen)]):
+            return (isinstance(item, ast.Name) and item.id == element and value == element
+                    and seen == output and isinstance(op, comparison))
+    return False
+
+
+def _scalar_plan(statements: list[ast.stmt], loop: str, body: str, sig: Sig, stem: str) -> LoopProof | None:
+    source = sig.py_names[0]
+    match statements:
+        case [*before, ast.For(target=ast.Name(id=element), iter=ast.Name(id=items), body=steps, orelse=[]),
+              ast.Return(value=ast.Name(id=output))] if items == source and steps and before:
+            pass
+        case _:
+            return None
+    if "| .error" in body or (assignment := _assignment(steps[0])) is None:
+        return None
+    state, _ = assignment
+    if len({source, state, element}) != 3:
+        return None
+    if len(steps) == 1 and output == state and sig.ret == INT and _integer_seed(before[-1], state):
+        guards = before[:-1]
+        emitted = ""
+        extra_arg = ""
+    elif len(steps) == 2 and sig.ret == PyType("list", (INT,)) and len(before) >= 2 and output not in {source, state, element}:
+        init, seed = before[-2:]
+        if _integer_seed(init, state):
+            init, seed = seed, init
+        appended = _append(steps[1], output)
+        if not (_empty_accumulator(init, output) and _integer_seed(seed, state)
+                and isinstance(appended, ast.Name) and appended.id == state):
+            return None
+        guards = before[:-2]
+        target = re.escape(lean_ident(output))
+        emitted = rf"    let {target} : List Int := {target} \+\+ \[{re.escape(lean_ident(state))}\]\n"
+        extra_arg = f" {target}"
+    else:
+        return None
+    if not _entry_guards(guards):
+        return None
+
+    # Use the compiler's actual expression and require the recursive branch to pass exactly the updated state.
+    fixed, item, acc = map(lean_ident, (source, element, state))
+    names = {fixed, item, acc}
+    if len(names) != 3 or names & {"attestRest", "attestIH", "attestOut"}:
+        return None
+    branch = (rf"^  \| {re.escape(item)} :: (?P<tail>tl_\d+) =>\n"
+              rf"    let {re.escape(acc)} : Int := (?P<update>.+)\n{emitted}"
+              rf"    {loop} {re.escape(fixed)} (?P=tail) {re.escape(acc)}{extra_arg}$")
+    match = re.search(branch, body, re.MULTILINE)
+    if match is None:
+        return None
+    update = match["update"]
+    if extra_arg:
+        return _scan_proof(loop, sig, stem, item, acc, update)
+    sum_update = sig.types[0].args[0] == INT and update in (f"({acc} + {item})", f"({item} + {acc})")
+    return _fold_proof(loop, sig, stem, item, acc, update, integer_sum=sum_update)
+
+
+def _fold_proof(loop: str, sig: Sig, stem: str, item: str, state: str, update: str,
+                *, integer_sum: bool = False) -> LoopProof:
+    name = stem + "_root"
+    result = (f"{state} + attestRest.sum" if integer_sum else
+              f"attestRest.foldl (fun {state} {item} => {update}) {state}")
+    fixed = sig.names[0]
+    statement = f"""∀ ({fixed} attestRest : {sig.types[0].lean()}) ({state} : {sig.ret.lean()}),
+  {loop} {fixed} attestRest {state} = .ok (.inr ({result}))"""
+    tactics = f"""intro {fixed} attestRest
+induction attestRest with
+| nil =>
+  intro {state}
+  rw [{loop}.eq_1]
+  simp
+| cons {item} attestRest attestIH =>
+  intro {state}
+  rw [{loop}.eq_2]
+  try dsimp only
+  rw [attestIH]"""
+    tactics += " <;> simp [Int.add_assoc, Int.add_comm, Int.add_left_comm]" if integer_sum else " <;> rfl"
+    return LoopProof("fold", sig.names[0], (Lemma(name, statement, tactics),))
+
+
+def _scan_proof(loop: str, sig: Sig, stem: str, item: str, state: str, update: str) -> LoopProof:
+    name = stem + "_root"
+    step = f"(fun {state} {item} => {update})"
+    fixed = sig.names[0]
+    statement = f"""∀ ({fixed} attestRest : {sig.types[0].lean()}) ({state} : Int) (attestOut : List Int),
+  {loop} {fixed} attestRest {state} attestOut =
+    .ok (.inr (attestRest.foldl {step} {state}, attestOut ++ (attestRest.scanl {step} {state}).tail))"""
+    tactics = f"""intro {fixed} attestRest
+induction attestRest with
+| nil =>
+  intro {state} attestOut
+  rw [{loop}.eq_1]
+  simp
+| cons {item} attestRest attestIH =>
+  intro {state} attestOut
+  rw [{loop}.eq_2]
+  try dsimp only
+  rw [attestIH] <;> cases attestRest <;> simp [List.append_assoc]"""
+    return LoopProof("scan", sig.names[0], (Lemma(name, statement, tactics),))
+
+
+def _dedupe_proof(loop: str, sig: Sig, stem: str) -> LoopProof:
+    name = stem + "_root"
+    statement = f"""∀ (attestFixed attestRest attestOut : {sig.types[0].lean()}),
+  {loop} attestFixed attestRest attestOut =
+    .ok (.inr (attestRest.foldl (fun kept x => if kept.contains x then kept else kept ++ [x]) attestOut))"""
+    tactics = f"""intro attestFixed attestRest
+induction attestRest with
+| nil =>
+  intro attestOut
+  rw [{loop}.eq_1]
+  rfl
+| cons attestItem attestRest attestIH =>
+  intro attestOut
+  rw [{loop}.eq_2]
+  by_cases attestMember : attestItem ∈ attestOut
+  · simpa [attestMember] using attestIH attestOut
+  · simpa [attestMember] using attestIH (attestOut ++ [attestItem])"""
+    return LoopProof("stable dedupe", sig.names[0], (Lemma(name, statement, tactics),))
 
 
 def _map_proof(loop: str, sig: Sig, stem: str, elem: str, value: str, predicate: str | None) -> LoopProof:

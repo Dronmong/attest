@@ -371,6 +371,7 @@ def ci(repo: Path = typer.Option(Path("."), help="Repository root"),
        prove: bool = typer.Option(True), random_n: int = typer.Option(1000)):
     """Pull-request mode: re-check every function with an approved contract; fail on any violation."""
     import os
+    from .ci import evidence_summary, markdown_cell
     from .pytypes import parse_type, show_args
     from .workflow import check
     if require_proofs and not prove:
@@ -379,23 +380,26 @@ def ci(repo: Path = typer.Option(Path("."), help="Repository root"),
     rows, failed = [], 0
     cfg = EvidenceConfig(random_cases=random_n)
     targets = store.approved_functions()
+    if not targets and not require_proofs:
+        rows.append("| — | ⚠️ no approved contracts | No functions were checked. |")
     if require_proofs and not targets:
         rows.append("| — | ❌ no approved contracts | Proof requirements need at least one approved target. |")
         failed += 1
     for fn, src in targets:
-        if not src or not (store.repo / src).exists():
+        target = (store.repo / src).resolve() if src else None
+        if target is None or not target.is_relative_to(store.repo) or not target.is_file():
             rows.append(f"| `{fn}` | {'❌' if require_proofs else '⚠️'} source not found | — |")
             failed += require_proofs
             continue
         try:
-            out = check(store, store.repo / src, fn, cfg=cfg, prove=prove)
-        except (OSError, ValueError) as error:
-            rows.append(f"| `{fn}` (`{src}`) | ❌ check error | {' '.join(str(error).splitlines())} |")
+            out = check(store, target, fn, cfg=cfg, prove=prove)
+        except (OSError, RuntimeError, SyntaxError, ValueError) as error:
+            rows.append(f"| `{markdown_cell(fn)}` (`{markdown_cell(src)}`) | ❌ check error | {markdown_cell(error)} |")
             failed += 1
             continue
         r = out.result
         icon = {"verified": "✅", "violation": "❌", "tested": "🧪", "open": "🧪"}.get(r.verdict, "⚠️")
-        detail = r.summary
+        detail = markdown_cell(r.summary)
         if r.verdict == "violation":
             failed += 1
             w = next((w for t in r.tests for w in t.witnesses), None)
@@ -403,7 +407,7 @@ def ci(repo: Path = typer.Option(Path("."), help="Repository root"),
             if w and c:
                 types = [parse_type(p.py_type) for p in c.signature.params]
                 got = f"raised {w.python_raised}" if w.python_raised else f"returned `{w.python_output}`"
-                detail = f"`{show_args(fn, w.args, types)}` {got}; required: {w.expected}"
+                detail = markdown_cell(f"`{show_args(fn, w.args, types)}` {got}. Required: {w.expected}")
             for d in r.decisions_checked:
                 if not d["ok"]:
                     detail += f"<br>contradicts saved decision {d['id']}"
@@ -411,7 +415,8 @@ def ci(repo: Path = typer.Option(Path("."), help="Repository root"),
             failed += 1
             icon = "❌"
             detail += "<br>Unconditional proofs and translation evidence are required."
-        rows.append(f"| `{fn}` (`{src}`) | {icon} {r.verdict} | {detail} |")
+        rows.append(f"| `{markdown_cell(fn)}` (`{markdown_cell(src)}`) | {icon} {r.verdict} | "
+                    f"{detail}<br>{evidence_summary(r)} |")
     md = "## Attest\n\n| Function | Result | Details |\n|---|---|---|\n" + "\n".join(rows) + "\n"
     if refactor_base:
         from .ci import check_refactors
@@ -491,7 +496,8 @@ def assumptions(repo: Path = typer.Option(Path("."), help="Repository root"),
 
 @app.command(name="eval")
 def eval_cmd(suite: Path = typer.Option(Path("evals/core"), help="Directory of evaluation tasks"),
-             variants: str = typer.Option("a,b,c", help="a=code-visible draft, b=sequential blind, c=parallel blind, d=cross-vendor, e=Codex draft"),
+             variants: str = typer.Option("a,b,c", help="a=fresh code-visible draft, b=sequential blind, c=parallel blind, "
+                                          "d=cross-vendor, e=Codex draft, f=one Claude conversation"),
              out: Optional[Path] = typer.Option(None, help="Results directory (default evals/results/<time>)"),
              replay: bool = typer.Option(False, "--replay", help="Use the recordings stored with each task"),
              coder: str = typer.Option("scripted", help="Use scripted revisions, sdk (Claude), or codex for coding."),

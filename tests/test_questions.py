@@ -9,7 +9,7 @@ from attest.agents.spec import check_questions
 from attest.evidence.rules import narrow_inferred_examples, preview_rule
 from attest.pysource import signature_of
 from attest.questions import Answer, ApprovalChoice, Asker
-from attest.records import Candidate, Clause, Contract, Example, OpenQuestion
+from attest.records import Candidate, Clause, Contract, Decision, Example, OpenQuestion
 from attest.store import Store
 
 SIG = signature_of("def round_div(num: int, den: int) -> int:\n    ...\n", "round_div")
@@ -112,6 +112,47 @@ def test_rule_can_narrow_inferred_readings_and_preserves_evidence(tmp_path):
                   Example(args=[-4, 2], accepted=[0, 1]),
                   Example(args=[-4, 2], accepted=[0])]
     updated, narrowed = narrow_inferred_examples(c, "c1", tmp_path)
-    assert len(narrowed) == 1 and narrowed[0].after == [-2]
-    assert updated.examples[0].accepted == [-2] and updated.examples[1:] == c.examples[1:]
+    assert [x.after for x in narrowed] == [[-2], [], []]
+    assert updated.examples[0].accepted == [-2] and updated.examples[1:] == c.examples[1:2]
     assert c.examples[0].accepted == [-1, -2]
+
+
+def test_rule_review_shows_brief_conflicts_and_protects_saved_answers(tmp_path, monkeypatch):
+    c, _ = bucket_draft()
+    c.examples = [Example(args=[-3, 2], accepted=[-1, -2], source="brief"),
+                  Example(args=[-6, 2], accepted=[-2], source="docstring")]
+    rule = Clause(id="c1", english="Use floor division", lean="decide (result = x / width)")
+    monkeypatch.setattr(spec, "propose_rule", lambda *a, **kw: rule)
+
+    class Reviewer(Asker):
+        def __init__(self, confirm):
+            self.confirm = confirm
+            self.changes = []
+
+        def answer(self, q, contract):
+            return Answer([0])
+
+        def approve_rule(self, contract, clause, preview, narrowed):
+            self.changes = [(e.source, e.before, e.after) for e in narrowed]
+            return self.confirm
+
+        def approve(self, contract):
+            return ApprovalChoice(True)
+
+    for confirm in (False, True):
+        store = Store(tmp_path / str(confirm))
+        reviewer = Reviewer(confirm)
+        settled, approved = session.settle(store, "test", c, reviewer, lambda *a, **kw: None, rule_context="brief")
+        assert reviewer.changes == [("brief", [-1, -2], [-2]), ("docstring", [-2], [])]
+        assert approved and bool(settled.post) == confirm
+        assert settled.examples[:-1] == ([c.examples[0].model_copy(update={"accepted": [-2]})] if confirm else c.examples)
+        assert store.decisions("bucket")[0].scope == ("rule" if confirm else "example")
+
+    store = Store(tmp_path / "existing")
+    prior = Decision(id="prior", function="bucket", question="Where is -3?", args=[-3, 2], accepted=[-1],
+                     answered_by="developer", contract_revision=c.revision, run_id="old")
+    store.save_decision(prior)
+    reviewer = Reviewer(True)
+    settled, _ = session.settle(store, "test", c, reviewer, lambda *a, **kw: None, rule_context="brief")
+    assert not reviewer.changes and not settled.post and settled.examples[:-1] == c.examples
+    assert {d.id for d in store.decisions("bucket")} >= {prior.id}

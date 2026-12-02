@@ -97,12 +97,16 @@ class Store:
                 _atomic_write(pointer, json.dumps(ptr))
         return p
 
-    def approved_contract(self, function: str) -> Contract | None:
+    def approved_contract(self, function: str, *, source: Path | None = None) -> Contract | None:
         d = self.root / "contracts" / function
         ptr = d / "approved.json"
         if not ptr.exists():
             return None
-        rev = json.loads(ptr.read_text(encoding="utf-8"))["revision"]
+        approval = json.loads(ptr.read_text(encoding="utf-8"))
+        location = approval.get("source")
+        if source is not None and (not location or (self.repo / location).resolve() != source.resolve()):
+            return None
+        rev = approval["revision"]
         c = Contract.model_validate_json((d / f"{rev}.json").read_text(encoding="utf-8"))
         return c
 

@@ -234,9 +234,9 @@ def theorem_type(contract: Contract, clause: Clause, assumptions: list[Assumptio
     s = Sig.of(contract)
     q = "AttestTask." if qualify else ""
     hyps = "".join(f"{q}{a.id} → " for a in assumptions)
-    binders = " ".join(f"({n} : {t.lean()})" for n, t in zip(s.names, s.types))
+    quantified = f"∀ {s.binders()}, " if s.names else ""
     sat = "AttestTask.attestModelSat" if model is not None and model.uses_named_errors else "PyResult.sat"
-    return (f"{hyps}∀ {binders}, {q}pre {s.args()} = true → "
+    return (f"{hyps}{quantified}{q}pre {s.args()} = true → "
             f"{sat} ({q}model {s.args()}) ({q}{clause.id} {s.args()}) = true")
 
 

@@ -9,16 +9,32 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 from .records import Contract, Decision, Result, Snapshot
+from .sources import snapshot_of
 
 
 def _digest(contents: bytes) -> str:
     return hashlib.sha256(contents).hexdigest()
 
 
-def save(run: Path, target: str, baseline: bytes, snapshot: Snapshot, decisions: list[Decision]) -> Path | None:
+def _workspace_snapshot(workspace: Path, path: Path, function: str, candidate: str) -> Snapshot:
+    def read(file: Path) -> str | None:
+        if file == path:
+            return candidate
+        return file.read_text(encoding="utf-8") if file.is_file() and file.resolve() == file else None
+
+    return snapshot_of(path, function, boundary=workspace, read=read)
+
+
+def save(run: Path, target: str, baseline: bytes, snapshot: Snapshot, decisions: list[Decision], *,
+         workspace: Path | None = None) -> Path | None:
     checked = Path(snapshot.path).read_bytes()
     if checked.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n") != snapshot.source:
         raise ValueError("the coding worktree changed after the checked snapshot was captured")
+    if snapshot.entry and workspace is not None:
+        target_path = (workspace / target).resolve()
+        current = _workspace_snapshot(workspace, target_path, snapshot.function, snapshot.source)
+        if current.revision != snapshot.revision:
+            raise ValueError("the checked candidate depends on local Python files that differ from the workspace")
     # Match the checkout's line endings so the patch omits unchanged lines and works with core.autocrlf.
     without_crlf = baseline.replace(b"\r\n", b"")
     if len(without_crlf) != len(baseline) and b"\r" not in without_crlf and b"\n" not in without_crlf:
@@ -47,6 +63,8 @@ def save(run: Path, target: str, baseline: bytes, snapshot: Snapshot, decisions:
     manifest = {"target": target, "base_sha256": _digest(baseline), "candidate_sha256": _digest(checked),
                 "patch_sha256": patch_hash,
                 "decisions_sha256": _digest(decisions_bytes)}
+    if snapshot.entry:
+        manifest["local_modules"] = sorted(snapshot.modules)
     (run / "handoff.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return patch if patch_hash else None
 
@@ -66,15 +84,22 @@ def inspect(run: Path, workspace: Path) -> dict:
     if contract.finalize().revision != result.contract_revision or contract.function != result.function:
         raise ValueError("the saved contract does not match the check result")
     candidate = run / "candidate.py"
-    revision = Snapshot(path=str(candidate), function=result.function, source=candidate.read_text(encoding="utf-8"))
-    if revision.finalize().revision != result.source_revision:
-        raise ValueError("the saved candidate does not match the checked source revision")
     patch = run / "candidate.patch"
     decisions = run / "decisions.json"
     if (_digest(candidate.read_bytes()) != manifest["candidate_sha256"]
             or _digest(decisions.read_bytes()) != manifest["decisions_sha256"]
             or (manifest["patch_sha256"] and _digest(patch.read_bytes()) != manifest["patch_sha256"])):
         raise ValueError("a saved handoff artifact differs from the build")
+
+    source = candidate.read_text(encoding="utf-8")
+    files = manifest.get("local_modules")
+    if files:
+        revision = _workspace_snapshot(workspace, path, result.function, source)
+        if revision.revision != result.source_revision or sorted(revision.modules) != files:
+            return {"status": "stale", "target": target.as_posix(), "patch_path": None,
+                    "problem": "A local Python dependency differs from the checked candidate."}
+    elif Snapshot(path=str(candidate), function=result.function, source=source).finalize().revision != result.source_revision:
+        raise ValueError("the saved candidate does not match the checked source revision")
 
     current = path.read_bytes() if path.is_file() else None
     problem = ""

@@ -1,11 +1,12 @@
 """Evaluation harness (plan Phase 10).
 
-Runs tasks under three baseline workflow variants, plus two vendor comparisons:
+Runs tasks under six workflow variants:
   a / single      the contract is written with the implementation in view (non-independent baseline)
   b / sequential  an implementation-blind spec agent after coding
   c / parallel    the same blind spec agent in parallel with coding
   d / cross-vendor Claude draft plus an independent Codex draft
   e / Codex draft a single blind Codex spec agent in parallel with coding (common rule follow-ups)
+  f / same-session one Claude conversation for coding, drafting, rule review, and repairs
 and records, per run: whether the seeded defect was caught, material requirements the
 final contract misses (probes: inputs with a known-wrong output the contract must reject),
 questions asked, false alarms on the correct revision, time to verdict, and model cost.
@@ -26,12 +27,12 @@ from tempfile import mkdtemp
 
 from .coordinator import Task, build
 from .evidence.engine import EvidenceConfig, _key
-from .evidence.pyrunner import PyRunner
+from .evidence.pyrunner import PyOutcome, PyRunner
 from .lean.oracle import Oracle
 from .pytypes import Domain, parse_type
 from .store import EventLog, Store
 
-VARIANTS = {"a": "single", "b": "sequential", "c": "parallel", "d": "parallel", "e": "parallel"}
+VARIANTS = {"a": "single", "b": "sequential", "c": "parallel", "d": "parallel", "e": "parallel", "f": "same-session"}
 CROSS = {"d"}  # variant d adds an independent OpenAI Codex draft (cross-vendor ensemble)
 VARIANT_LABEL = {**VARIANTS, "a": "code-visible", "d": "cross-vendor", "e": "Codex draft"}
 
@@ -62,6 +63,9 @@ class EvalRow:
     seconds_to_first_proof: float | None = None
     proved_clauses: int = 0
     open_clauses: int = 0
+    seconds_to_feedback: float | None = None
+    candidate_missed: int | None = None
+    candidate_unscored: int = 0
 
 
 @dataclass
@@ -72,7 +76,16 @@ class MaterialCoverage:
     unscored: int = 0
 
 
-def score_material(contract, probes: list[dict], build_root: Path, intent: Path | None = None) -> MaterialCoverage:
+def _run_probes(contract, path: Path, args: list[list]) -> list[PyOutcome]:
+    if not args:
+        return []
+    types = [parse_type(p.py_type) for p in contract.signature.params]
+    with PyRunner(path, contract.function, types, return_type=parse_type(contract.signature.returns)) as runner:
+        return runner.run(args)
+
+
+def score_material(contract, probes: list[dict], build_root: Path, intent: Path | None = None, *,
+                   reference: list[PyOutcome] | None = None, details: list[dict] | None = None) -> MaterialCoverage:
     """Check a known wrong output and, when available, the reference output on each valid input."""
     score = MaterialCoverage()
     if not probes:
@@ -82,10 +95,10 @@ def score_material(contract, probes: list[dict], build_root: Path, intent: Path 
     wrong = oracle.evaluate([(a, p["wrong"], False) for a, p in zip(args, probes)])
     references = {}
     right = {}
-    if intent is not None:
-        types = [parse_type(p.py_type) for p in contract.signature.params]
-        with PyRunner(intent, contract.function, types, return_type=parse_type(contract.signature.returns)) as runner:
-            references = {i: o for i, o in enumerate(runner.run(args)) if o.ok}
+    if reference is None and intent is not None:
+        reference = _run_probes(contract, intent, args)
+    if reference is not None:
+        references = {i: o for i, o in enumerate(reference) if o.ok}
         outputs = oracle.evaluate([(o.args, o.out, False) for o in references.values()])
         right = dict(zip(references, outputs))
 
@@ -95,26 +108,36 @@ def score_material(contract, probes: list[dict], build_root: Path, intent: Path 
             expected_examples.setdefault(_key(ex.args), []).append({_key(value) for value in ex.accepted})
     for i, (p, verdict) in enumerate(zip(probes, wrong)):
         correct = right.get(i)
-        if (verdict.error or (intent is not None and correct is None) or (correct and correct.error)
-                or (verdict.in_domain and len(verdict.clauses) != len(contract.post))
-                or (correct and correct.in_domain and len(correct.clauses) != len(contract.post))):
+        unscored = (verdict.error or (reference is not None and correct is None) or (correct and correct.error)
+                    or (verdict.in_domain and len(verdict.clauses) != len(contract.post))
+                    or (correct and correct.in_domain and len(correct.clauses) != len(contract.post)))
+        detail = {**p, "expected": references[i].out if i in references else None}
+        if details is not None:
+            details.append(detail)
+        if unscored:
             score.unscored += 1
+            detail["contract_status"] = "unscored"
             continue
         examples = expected_examples.get(_key(p["args"]), ())
         if not verdict.in_domain or any(not allowed for allowed in examples):
             score.excluded += 1
             score.missed += 1
+            detail["contract_status"] = "excluded valid input"
             continue
         accepted_wrong = not verdict.failed and all(_key(p["wrong"]) in allowed for allowed in examples)
         rejected_right = correct is not None and (not correct.in_domain or bool(correct.failed) or
                           any(_key(references[i].out) not in allowed for allowed in examples))
         score.rejected_expected += rejected_right
         score.missed += accepted_wrong or rejected_right
+        detail.update(contract_status="missed" if accepted_wrong or rejected_right else "caught",
+                      accepted_wrong=accepted_wrong, rejected_expected=rejected_right)
     return score
 
 
 def run_task(task_dir: Path, variant: str, work: Path, replay: bool, cfg: EvidenceConfig, *,
              coder: str = "scripted", trial: int = 1, prove: bool = False) -> EvalRow:
+    if variant == "f" and coder != "sdk":
+        raise ValueError("variant f requires --coder sdk")
     work.mkdir(parents=True, exist_ok=True)
     repo = Path(mkdtemp(prefix=f"{task_dir.name}-{variant}-{trial}-", dir=work))
     store = Store(repo)
@@ -139,7 +162,9 @@ def run_task(task_dir: Path, variant: str, work: Path, replay: bool, cfg: Eviden
     frozen = next((e["t"] for e in ev if e["event"] in ("contract_approved", "contract_left_draft")), total)
     checks = next((e["t"] for e in ev if e["event"] == "checks_done"), None)
     proof = next((e["t"] for e in ev if e["event"] == "proof_done" and e["status"] == "proved"), None)
-    cost = sum(e.get("cost_usd", 0) or 0 for e in ev if e["event"] in ("spec_draft_ready", "coder_session"))
+    feedback = next((e["t"] for e in ev if e["event"] == "question_asked"
+                     or (e["event"] == "checks_done" and e["failed"])), None)
+    cost = sum(e.get("cost_usd", 0) or 0 for e in ev if e["event"] in ("spec_draft_ready", "coder_session", "rule_session"))
     caught = bool(rounds) and rounds[0].get("verdict") == "violation"
     # A confirmed requirement sent to the coder before the first check fixed the seeded revision.
     first_check = next((e for e in ev if e["event"] == "check_round"), None)
@@ -147,8 +172,24 @@ def run_task(task_dir: Path, variant: str, work: Path, replay: bool, cfg: Eviden
     prevented = (not caught and any(e["event"] == "requirements_sent" for e in ev) and first_check is not None
                  and bool(handoffs) and first_check.get("source") != handoffs[0].get("source"))
     false_alarm = len(rounds) > 1 and rounds[-1].get("verdict") == "violation"
-    reference = task.intent or (task.scripted[-1] if task.scripted else None)
-    material = score_material(contract, probes, store.build, reference)
+    reference_path = task.intent or (task.scripted[-1] if task.scripted else None)
+    probe_args = [p["args"] for p in probes]
+    reference = _run_probes(contract, reference_path, probe_args) if reference_path else None
+    details: list[dict] = []
+    material = score_material(contract, probes, store.build, reference=reference, details=details)
+    candidate_missed = None
+    candidate_unscored = 0
+    if reference is not None and out is not None and out.candidate_path:
+        candidate = _run_probes(contract, out.candidate_path, probe_args)
+        candidate_missed = 0
+        for detail, expected, actual in zip(details, reference, candidate, strict=True):
+            missed = expected.ok and (not actual.ok or _key(actual.out) != _key(expected.out))
+            candidate_missed += missed
+            candidate_unscored += not expected.ok
+            detail.update(candidate_status=("unscored" if not expected.ok else "missed" if missed else "matched"),
+                          candidate_output=actual.out, candidate_raised=actual.raised, candidate_timeout=actual.timeout)
+    if details:
+        (store.run_dir(run_id) / "heldout.json").write_text(json.dumps(details, indent=2), encoding="utf-8")
     scripted = coder == "scripted"
     final_proofs = out.result.proofs if out else []
     return EvalRow(task=task_dir.name, variant=f"{variant} ({VARIANT_LABEL[variant]})",
@@ -162,7 +203,8 @@ def run_task(task_dir: Path, variant: str, work: Path, replay: bool, cfg: Eviden
                    material_rejected_expected=material.rejected_expected, material_unscored=material.unscored,
                    coder=coder, trial=trial, replayed=replay, seconds_to_checks=checks, seconds_to_first_proof=proof,
                    proved_clauses=sum(p.status == "proved" for p in final_proofs),
-                   open_clauses=sum(p.status == "open" for p in final_proofs))
+                   open_clauses=sum(p.status == "open" for p in final_proofs), seconds_to_feedback=feedback,
+                   candidate_missed=candidate_missed, candidate_unscored=candidate_unscored)
 
 
 def run_suite(suite: Path, variants: list[str], out_dir: Path, replay: bool, *, coder: str = "scripted",
@@ -170,6 +212,8 @@ def run_suite(suite: Path, variants: list[str], out_dir: Path, replay: bool, *, 
     invalid = [v for v in variants if v not in VARIANTS]
     if invalid:
         raise ValueError(f"unknown evaluation variants: {', '.join(invalid)}")
+    if "f" in variants and coder != "sdk":
+        raise ValueError("variant f requires --coder sdk")
     if coder not in ("scripted", "sdk", "codex") or trials < 1 or len(set(variants)) != len(variants):
         raise ValueError("choose a supported coder, a positive trial count, and unique variants")
     cfg = EvidenceConfig(domain=Domain(-5, 5, 3), random_cases=500)
@@ -207,8 +251,9 @@ def markdown(rows: list[EvalRow]) -> str:
     head = ("| Task | Variant | Trial | Seeded defect caught (or prevented by a question) | Material missed | Excluded valid inputs | "
             "Rejected reference output | Unscored | Questions | False alarm on fix | Clauses | Time to contract | Claude cost |\n"
             "|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
-    timing = ["\n| Task | Variant | Trial | First tests complete | First Lean clause proved | Final verdict time | Rounds | Proved / open clauses |\n",
-              "|---|---|---|---|---|---|---|---|\n"]
+    timing = ["\n| Task | Variant | Trial | First feedback | First tests complete | First Lean clause proved | "
+              "Final verdict time | Rounds | Proved / open clauses | Candidate missed |\n",
+              "|---|---|---|---|---|---|---|---|---|---|\n"]
     body, errors = [], []
     by_v: dict[str, list[EvalRow]] = {}
     for r in rows:
@@ -226,8 +271,13 @@ def markdown(rows: list[EvalRow]) -> str:
                     f"{false_alarm} | {r.clauses} | {r.seconds_to_contract}s | ${r.cost_usd} |\n")
         checks = f"{r.seconds_to_checks}s" if r.seconds_to_checks is not None else "—"
         proof = f"{r.seconds_to_first_proof}s" if r.seconds_to_first_proof is not None else "—"
-        timing.append(f"| {r.task} | {r.variant} | {r.trial} | {checks} | {proof} | {r.seconds_total}s "
-                      f"({r.final_verdict}) | {r.rounds} | {r.proved_clauses} / {r.open_clauses} |\n")
+        feedback = f"{r.seconds_to_feedback}s" if r.seconds_to_feedback is not None else "—"
+        candidate = (f"{r.candidate_missed}/{r.material_total - r.candidate_unscored}"
+                     if r.candidate_missed is not None else "—")
+        if r.candidate_unscored:
+            candidate += f" ({r.candidate_unscored} unscored)"
+        timing.append(f"| {r.task} | {r.variant} | {r.trial} | {feedback} | {checks} | {proof} | {r.seconds_total}s "
+                      f"({r.final_verdict}) | {r.rounds} | {r.proved_clauses} / {r.open_clauses} | {candidate} |\n")
     summary = ["\n| Variant | Defects caught | Material missed | Unscored | Questions | Run errors |\n"
                "|---|---|---|---|---|---|\n"]
     for v, runs in by_v.items():

@@ -3,6 +3,7 @@
 It sees only an EvidenceBundle. Its single tool, `lean_compile`, renders a draft
 through the trusted templates and the syntax gate, elaborates it in a scratch
 directory outside the repository, and runs consistency and non-vacuity checks.
+The same-session evaluation explicitly supplies the coding history and candidate.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from ..lean import gate, templates, toolchain
 from ..lean.oracle import Oracle, OracleError
 from ..pytypes import parse_type, random_cases, random_value, to_json
 from ..records import Candidate, Clause, Contract, EvidenceBundle, Example, OpenQuestion, Signature
-from .llm import Session, ToolDef, ToolError, run_session
+from .llm import Conversation, Session, ToolDef, ToolError, run_session
 
 def spec_build_root() -> Path:
     """Never inside a repository; inside the sandbox work area when isolation is on."""
@@ -300,27 +301,52 @@ def make_tools(sig: Signature, state: dict) -> list[ToolDef]:
         handler=lean_compile)]
 
 
+def _system(conversation: Conversation | None) -> str:
+    system = SYSTEM
+    if conversation is not None:
+        if conversation.last is None:
+            raise ValueError("the same-session specification needs a preceding coding turn")
+        system = system.replace(
+            "You never see the implementation. That is deliberate: a contract derived from code describes its bugs. "
+            "Work only from the evidence you are given.",
+            "You are continuing the conversation in which you wrote the implementation. Treat it as a candidate "
+            "that may be wrong. Work from the developer's evidence when deciding the intended behavior. "
+            "Leave the source file as it is while drafting or revising the contract.",
+        )
+    return system.replace("{vocab}", vocabulary_text())
+
+
 def draft_contract(bundle: EvidenceBundle, sig: Signature, cache_dir: Path, *, replay: bool = False,
-                   model: str | None = None, variant: str = "", log=None) -> tuple[Contract, Session, dict]:
+                   model: str | None = None, variant: str = "", log=None,
+                   conversation: Conversation | None = None, implementation: str | None = None
+                   ) -> tuple[Contract, Session, dict]:
     from .llm import DEFAULT_MODEL
     model = model or DEFAULT_MODEL
-    system = SYSTEM.replace("{vocab}", vocabulary_text())
+    system = _system(conversation)
     prompt = render_bundle(bundle)
     if variant:
         prompt = variant + "\n\n" + prompt
+    if conversation is not None:
+        if implementation is None:
+            raise ValueError("the same-session specification needs the exact candidate source")
+        prompt += "\n\n## Candidate you wrote\n```python\n" + implementation + "\n```"
     state: dict[str, Any] = {}
     try:
         sess = run_session(cache_dir, "spec", system, prompt, schema=DRAFT_SCHEMA, tools=make_tools(sig, state),
-                           model=model, effort="high", max_turns=40, replay=replay)
+                           model=model, effort="high", max_turns=40, replay=replay, conversation=conversation,
+                           permission_mode="dontAsk" if conversation is not None else None)
     except RuntimeError:
-        if replay:
+        if replay or conversation is not None:
             raise
         # Occasionally a session ends without structured output; one fresh attempt.
         sess = run_session(cache_dir, "spec", system, prompt, schema=DRAFT_SCHEMA, tools=make_tools(sig, state),
                            model=model, effort="high", max_turns=40, replay=replay, cache_salt="retry")
-    c = draft_to_contract(sess.output, sig, f"spec-agent:{model}" + (" (replayed)" if sess.replayed else ""))
+    origin = f"spec-agent:{model}" + (" (same conversation as coder)" if conversation is not None else "")
+    c = draft_to_contract(sess.output, sig, origin + (" (replayed)" if sess.replayed else ""))
     request = {"system": system, "prompt": prompt, "tools": ["lean_compile"], "builtin_tools": [],
                "bundle_hash": bundle.hash, "request_hash": sess.request_hash}
+    if conversation is not None:
+        request["continued_from"] = sess.continued_from
     return c, sess, request
 
 
@@ -331,11 +357,12 @@ RULE_SCHEMA = {"type": "object", "properties": {
 
 
 def propose_rule(contract: Contract, question: str, args: list, accepted: list, bundle_text: str, cache_dir: Path,
-                 *, replay: bool, attempts: int = 3) -> Clause | None:
+                 *, replay: bool, attempts: int = 3, conversation: Conversation | None = None, log=None) -> Clause | None:
     """Turn one confirmed answer into a general postcondition clause, or None.
 
     The clause must compile, pass the gate, accept every confirmed example (including this answer), and not be
-    vacuous. The agent sees only the evidence, the current contract and the decision, never the implementation."""
+    vacuous. The default session sees the evidence, current contract, and decision.
+    The same-session evaluation keeps the previous coding and drafting context."""
     import json as _json
     from ..evidence.rules import narrow_inferred_examples
     from .llm import run_session
@@ -347,9 +374,13 @@ def propose_rule(contract: Contract, question: str, args: list, accepted: list, 
             "every other confirmed example, and it should rule out the alternatives the question was about.")
     feedback = ""
     for k in range(attempts):
-        sess = run_session(cache_dir, "rule", SYSTEM.replace("{vocab}", vocabulary_text()),
+        sess = run_session(cache_dir, "rule", _system(conversation),
                            base + (f"\n\nYour previous attempt failed:\n{feedback}" if feedback else ""),
-                           schema=RULE_SCHEMA, effort="high", max_turns=4, replay=replay, cache_salt=str(k))
+                           schema=RULE_SCHEMA, effort="high", max_turns=4, replay=replay, cache_salt=str(k),
+                           conversation=conversation, permission_mode="dontAsk" if conversation is not None else None)
+        if log is not None:
+            log("rule_session", request_hash=sess.request_hash, continued_from=sess.continued_from,
+                turns=sess.turns, cost_usd=sess.cost_usd, replayed=sess.replayed)
         out = sess.output or {}
         cid = f"c{len(contract.post) + 1}"
         while any(x.id == cid for x in contract.pre + contract.post):

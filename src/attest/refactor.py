@@ -14,7 +14,7 @@ from .lean.gate import GateError
 from .lean.loop_proofs import plan_for
 from .pysource import find_function, signature_of
 from .pytypes import exhaustive, fit_domain, parse_type, random_cases
-from .records import Contract, ProofResult, Signature, TranslationCheck
+from .records import Contract, ProofResult, Signature, Snapshot, TranslationCheck
 from .store import Store
 from .workflow import make_model, snapshot_of
 
@@ -55,9 +55,10 @@ def _outcome(case: CaseResult) -> tuple[str | None, str]:
 
 
 def compare(store: Store, old_path: Path, new_path: Path, function: str, *, contract: Contract | None = None,
-            cfg: EvidenceConfig | None = None, prove: bool = True) -> RefactorResult:
+            cfg: EvidenceConfig | None = None, prove: bool = True,
+            snapshots: tuple[Snapshot, Snapshot] | None = None) -> RefactorResult:
     cfg = cfg or EvidenceConfig()
-    old, new = (snapshot_of(path, function) for path in (old_path, new_path))
+    old, new = snapshots or tuple(snapshot_of(path, function, boundary=store.repo) for path in (old_path, new_path))
     old_sig, new_sig = (signature_of(s.source, function) for s in (old, new))
     old_args, new_args = (find_function(s.source, function).args for s in (old, new))
     if old_args.posonlyargs or new_args.posonlyargs:
@@ -87,8 +88,8 @@ def compare(store: Store, old_path: Path, new_path: Path, function: str, *, cont
     new_model, new_unsupported = make_model(new, domain, None, True)
     result.details += [f"Before: {msg}" for msg in old_unsupported]
     result.details += [f"After: {msg}" for msg in new_unsupported]
-    left = Evidence(domain, old_path, old_model, work, cfg)
-    right = Evidence(domain, new_path, new_model, work, cfg)
+    left = Evidence(domain, old_path, old_model, work, cfg, snapshot=old)
+    right = Evidence(domain, new_path, new_model, work, cfg, snapshot=new)
     for a, b in zip(left.evaluate(inputs), right.evaluate(inputs), strict=True):
         if (a.verdict.error or b.verdict.error or a.py.timeout or b.py.timeout
                 or a.verdict.in_domain != b.verdict.in_domain):

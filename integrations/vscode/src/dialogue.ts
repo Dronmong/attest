@@ -8,7 +8,7 @@ type Question = { question: string; args: unknown[]; candidates: { output: unkno
 type Request =
   | { kind: "question"; request: number; function: string; question: Question }
   | { kind: "rule"; request: number; function: string; clause: Clause;
-      preview: { changed?: Witness; open?: Witness }; narrowed: { args: unknown[]; before: unknown[]; after: unknown[] }[] }
+      preview: { changed?: Witness; open?: Witness }; narrowed: { args: unknown[]; before: unknown[]; after: unknown[]; source?: string }[] }
   | { kind: "contract"; request: number; contract: { revision: string; function: string; pre: Clause[]; post: Clause[];
       open_questions: Question[]; examples: { args: unknown[]; accepted: unknown[]; out_of_domain: boolean }[] } };
 type Result = { kind: "result"; verdict: string; contract_approved: boolean; report_path?: string; candidate_path?: string };
@@ -48,12 +48,15 @@ async function replyTo(request: Request, output: vscode.OutputChannel, token: vs
       output.appendLine(`${call(request.function, w.args)} still permits both ${JSON.stringify(w.allowed)} and ${JSON.stringify(w.alternative)}.`);
     }
     for (const example of narrowed) {
-      output.appendLine(`${call(request.function, example.args)} narrows from ${JSON.stringify(example.before)} to ${JSON.stringify(example.after)}.`);
+      const before = JSON.stringify(example.before);
+      const change = example.after.length ? `narrows from ${before} to ${JSON.stringify(example.after)}` :
+        `would be removed (the rule excludes ${before})`;
+      output.appendLine(`Draft example from ${example.source ?? "inferred"}: ${call(request.function, example.args)} ${change}.`);
     }
     output.show(true);
     const picked = await vscode.window.showQuickPick([
       { label: "Keep this answer as one example", apply: false },
-      { label: "Save the general rule", detail: clause.lean, apply: true },
+      { label: narrowed.length ? "Save the rule and draft example changes" : "Save the general rule", detail: clause.lean, apply: true },
     ], { title: "Review the proposed rule in Attest output", placeHolder: clause.english, ignoreFocusOut: true }, token);
     return { apply: picked?.apply === true };
   }

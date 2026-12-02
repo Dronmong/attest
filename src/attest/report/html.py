@@ -83,6 +83,10 @@ def clause_rows(contract: Contract, result: Result) -> str:
         elif p and p.status == "open":
             ev += "<div class='pending'>proof open</div>"
         how = f"<div class='muted'>{_e(p.method)}</div>" if p and p.method else ""
+        if p and p.checked_helpers:
+            helpers = ", ".join(f"{h.source + '::' if h.source else ''}{h.function}.{h.clause_id} ({h.contract_revision})"
+                                for h in p.checked_helpers)
+            how += f"<div class='muted'>Checked helper clauses {_e(helpers)}</div>"
         rows.append(f"<tr><td><b>{_e(c.english)}</b> <span class='chip'>{_e(c.id)}</span><pre>{_e(c.lean)}</pre></td>"
                     f"<td>{_e(c.source)}<div class='muted'>{_e(c.source_detail)}</div></td><td>{ev}{how}</td></tr>")
     return "".join(rows)

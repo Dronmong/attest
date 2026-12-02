@@ -1,10 +1,11 @@
 # Attest pull-request check.
 # Re-checks every function that has an approved contract in .attest/contracts against
-# the contract and every saved decision, and posts a summary on the run.
+# the contract and every saved decision, and writes a summary on the GitHub Actions run.
 # Commit .attest/contracts, .attest/decisions, and optional .attest/proofs; .attest/runs and build output are ignored.
 name: attest
 on:
   pull_request:
+  workflow_dispatch:
   push:
     branches: [main]
 permissions:
@@ -12,18 +13,29 @@ permissions:
 jobs:
   attest:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
       - name: Install Lean (pinned by Attest's lean-toolchain)
         run: |
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
       - name: Install Attest
-        run: uv tool install git+https://github.com/Dronmong/attest  # or a local path / package index
+        # Pin the Attest Git revision once the version you want is published.
+        run: uv tool install --python 3.12 git+https://github.com/Dronmong/attest
       - name: Build the pinned Lean toolchain and library
         run: attest setup
       - name: Check approved contracts
-        run: attest ci --repo .
+        env:
+          REQUIRE_PROOFS: ${{ vars.ATTEST_REQUIRE_PROOFS }}
+        run: |
+          if [ "$REQUIRE_PROOFS" = true ]; then
+            attest ci --repo . --require-proofs
+          else
+            attest ci --repo .
+          fi

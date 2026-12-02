@@ -9,9 +9,10 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from pathlib import PurePosixPath
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 def sha(obj: Any) -> str:
@@ -137,9 +138,32 @@ class Snapshot(BaseModel):
     source: str
     label: str = ""  # e.g. "scripted revision 1", "agent-sdk revision 2"
     revision: str = ""
+    entry: str = ""  # import-root-relative path when local modules are needed
+    modules: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_module_paths(self) -> "Snapshot":
+        paths = [self.entry, *self.modules] if self.entry else []
+        if bool(self.modules) != bool(self.entry):
+            raise ValueError("a multi-file snapshot needs an entry and its local modules")
+        keys = set()
+        for name in paths:
+            path = PurePosixPath(name)
+            if (path.as_posix() != name or path.is_absolute() or path.suffix != ".py"
+                    or not path.stem.isidentifier() or any(not part.isidentifier() for part in path.parts[:-1])
+                    or name.casefold() in keys):
+                raise ValueError(f"invalid or duplicate Python module path: {name!r}")
+            keys.add(name.casefold())
+        return self
+
+    def module_source(self, name: str) -> str:
+        return self.source if name == self.entry else self.modules[name]
 
     def finalize(self) -> "Snapshot":
-        self.revision = sha({"function": self.function, "source": self.source})
+        contents = {"function": self.function, "source": self.source}
+        if self.entry:
+            contents.update(entry=self.entry, modules=self.modules)
+        self.revision = sha(contents)
         return self
 
 
@@ -244,6 +268,13 @@ class TranslationCheck(BaseModel):
     domain: str = ""
 
 
+class CheckedHelper(BaseModel):
+    function: str
+    contract_revision: str
+    clause_id: str
+    source: str = ""
+
+
 class ProofResult(BaseModel):
     clause_id: str
     status: Literal["proved", "proved-assuming", "open", "refuted", "skipped", "rejected"]
@@ -251,6 +282,7 @@ class ProofResult(BaseModel):
     tactics: str = ""
     axioms: list[str] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)
+    checked_helpers: list[CheckedHelper] = Field(default_factory=list)
     detail: str = ""
     seconds: float = 0.0
 

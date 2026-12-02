@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from .evidence.engine import Evidence, EvidenceConfig
 from .evidence.signals import behavior_gap, determinacy
-from .lean import prover
+from .lean import composition, prover
 from .lean.loop_proofs import plan_for
 from .lean.proof_inputs import ProofInputs
 from .lean.templates import Assumption, ProofAttempt
@@ -61,7 +61,8 @@ def verify(snapshot_path: Path, snapshot: Snapshot, contract: Contract, model: L
            approved: bool, build_root: Path, cfg: EvidenceConfig | None = None, prove: bool = True,
            proof_agent: ProofAgent | None = None, assumptions: list[Assumption] = (),
            log: Callable[..., None] | None = None, mutation: bool = False,
-           proof_inputs: ProofInputs | None = None) -> VerifyOutcome:
+           proof_inputs: ProofInputs | None = None, approved_helpers: dict[tuple[str, str], Contract] | None = None
+           ) -> VerifyOutcome:
     if proof_inputs is not None and not prove:
         raise ValueError("supplied proofs require proof checking")
     supplied = proof_inputs.attempts(contract) if proof_inputs is not None else {}
@@ -69,7 +70,7 @@ def verify(snapshot_path: Path, snapshot: Snapshot, contract: Contract, model: L
     res = Result(function=contract.function, contract_revision=contract.revision, contract_approved=approved,
                  source_revision=snapshot.revision, model_revision=model.revision if model else "",
                  model_provenance=model.provenance if model else "")
-    ev = Evidence(contract, snapshot_path, model, build_root, cfg)
+    ev = Evidence(contract, snapshot_path, model, build_root, cfg, snapshot=snapshot)
     log("checks_started", source=snapshot.revision, contract=contract.revision)
     res.tests = ev.run()
     res.translation = ev.translation_check()
@@ -90,7 +91,9 @@ def verify(snapshot_path: Path, snapshot: Snapshot, contract: Contract, model: L
                       and res.translation.agreed == res.translation.cases)
     if model is not None and prove:
         failing_clauses = {c for t in res.tests for w in t.witnesses for c in w.failed_clauses}
-        loop = plan_for(snapshot, model, contract) if any(c.id not in supplied for c in contract.post) else None
+        auto = any(c.id not in supplied and c.id not in failing_clauses for c in contract.post)
+        loop = plan_for(snapshot, model, contract) if auto else None
+        helpers = composition.plan(snapshot, model, contract, approved_helpers) if auto else None
         for clause in contract.post:
             if clause.id in failing_clauses:
                 res.proofs.append(ProofResult(clause_id=clause.id, status="refuted",
@@ -101,7 +104,15 @@ def verify(snapshot_path: Path, snapshot: Snapshot, contract: Contract, model: L
             if attempt is not None:
                 pr = _check_attempt(contract, model, attempt, build_root, "supplied tactics")
             else:
-                if loop is not None:
+                if helpers:
+                    attempt = helpers.attempt(contract, clause.id)
+                    pr = _check_attempt(contract, model, attempt, build_root, "with checked helper contracts", timeout=20)
+                    if pr.status == "proved":
+                        pr.checked_helpers = helpers.checked_helpers
+                    else:
+                        log("composition_open", clause=clause.id, detail=pr.detail)
+                        attempt = None
+                if attempt is None and loop is not None:
                     attempt = loop.attempt(contract, clause.id)
                     pr = _check_attempt(contract, model, attempt, build_root, "automatic loop induction", timeout=20)
                     if pr.status != "proved":

@@ -8,7 +8,7 @@ Isolation for drafting and proving sessions:
 * the only tools are Attest's in-process MCP tools, listed explicitly;
 * `setting_sources=[]` loads no user or project settings or memory files;
 * our own system prompt replaces the default one;
-* the working directory is an empty scratch directory outside the repository.
+* independent draft and proof sessions use a scratch directory outside the repository.
 
 Every session is recorded under `.attest/llm-cache/` keyed by a hash of its request.
 `replay=True` serves recorded sessions only, so tests and demos run without credentials.
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -57,6 +58,21 @@ class Session:
     replayed: bool = False
     request_hash: str = ""
     turns: int = 0
+    session_id: str = ""
+    session_cost_usd: float | None = None
+    continued_from: str | None = None
+
+    def recording_hash(self) -> str:
+        return sha({"request": self.request_hash, "output": self.output, "text": self.text,
+                    "transcript": self.transcript})
+
+
+@dataclass
+class Conversation:
+    """A single coder's history, used only for the code-visible evaluation baseline."""
+
+    cwd: Path
+    last: Session | None = None
 
 
 def _scratch_dir() -> Path:
@@ -68,7 +84,7 @@ def _scratch_dir() -> Path:
 
 async def _run_live(system: str, prompt: str, *, schema: dict | None, tools: list[ToolDef], model: str,
                     effort: str, max_turns: int, builtin_tools: list[str] | None, cwd: Path | None,
-                    permission_mode: str | None, budget_usd: float | None) -> Session:
+                    permission_mode: str | None, budget_usd: float | None, resume: str | None = None) -> Session:
     import claude_agent_sdk as sdk
 
     transcript: list[dict] = []
@@ -102,13 +118,17 @@ async def _run_live(system: str, prompt: str, *, schema: dict | None, tools: lis
         permission_mode=permission_mode or "default",
         output_format={"type": "json_schema", "schema": schema} if schema else None,
         max_budget_usd=budget_usd,
+        resume=resume,
         env={"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "DISABLE_TELEMETRY": "1"},
     )
     t0 = time.time()
     texts: list[str] = []
     result = None
+    cli_version = None
     async for m in sdk.query(prompt=prompt, options=opts):
-        if isinstance(m, sdk.AssistantMessage):
+        if isinstance(m, sdk.SystemMessage) and m.subtype == "init":
+            cli_version = re.match(r"(\d+)\.(\d+)\.(\d+)", str(m.data.get("claude_code_version", "")))
+        elif isinstance(m, sdk.AssistantMessage):
             for b in m.content:
                 if isinstance(b, sdk.TextBlock):
                     texts.append(b.text)
@@ -131,18 +151,27 @@ async def _run_live(system: str, prompt: str, *, schema: dict | None, tools: lis
             out = json.loads(raw[raw.index("{"): raw.rindex("}") + 1])
         except (ValueError, json.JSONDecodeError):
             raise RuntimeError("the model did not return structured output")
+    # Claude Code 2.1.277 began restoring the accumulated cost on resume.
+    cumulative = cli_version is None or tuple(map(int, cli_version.groups())) >= (2, 1, 277)
     return Session(output=out, text="\n".join(texts), transcript=transcript, cost_usd=result.total_cost_usd or 0.0,
-                   seconds=time.time() - t0, turns=result.num_turns)
+                   seconds=time.time() - t0, turns=result.num_turns, session_id=result.session_id,
+                   session_cost_usd=result.total_cost_usd if cumulative else None)
 
 
 def run_session(cache_dir: Path, role: str, system: str, prompt: str, *, schema: dict | None = None,
                 tools: list[ToolDef] = (), model: str = DEFAULT_MODEL, effort: str = "high", max_turns: int = 30,
                 replay: bool = False, builtin_tools: list[str] | None = None, cwd: Path | None = None,
                 permission_mode: str | None = None, budget_usd: float | None = None,
-                cache_salt: str = "") -> Session:
+                cache_salt: str = "", conversation: Conversation | None = None) -> Session:
     """Run (or replay) a model session. The request hash covers everything the model sees."""
     request = {"role": role, "model": model, "effort": effort, "system": system, "prompt": prompt,
                "schema": schema, "tools": [t.name for t in tools], "builtin": builtin_tools or [], "salt": cache_salt}
+    previous = conversation.last if conversation else None
+    if previous and previous.replayed != replay:
+        raise ValueError("cannot mix live and recorded turns in a single conversation")
+    if conversation is not None:
+        request["conversation_parent"] = previous.recording_hash() if previous else None
+        cwd = conversation.cwd
     key = sha(request)
     cache_dir.mkdir(parents=True, exist_ok=True)
     f = cache_dir / f"{role}-{key}.json"
@@ -151,16 +180,28 @@ def run_session(cache_dir: Path, role: str, system: str, prompt: str, *, schema:
             (cache_dir / f"{role}-{key}.miss.json").write_text(json.dumps({"request": request}, indent=2), encoding="utf-8")
             raise ReplayMiss(f"no recorded {role} session for request {key} (run once without --replay)")
         rec = json.loads(f.read_text(encoding="utf-8"))
-        return Session(output=rec["output"], text=rec.get("text", ""), transcript=rec.get("transcript", []),
-                       cost_usd=0.0, seconds=0.0, replayed=True, request_hash=key, turns=rec.get("turns", 0))
-    sess = anyio.run(lambda: _run_live(system, prompt, schema=schema, tools=list(tools), model=model, effort=effort,
-                                       max_turns=max_turns, builtin_tools=builtin_tools, cwd=cwd,
-                                       permission_mode=permission_mode, budget_usd=budget_usd))
+        if conversation is not None and rec.get("request") != request:
+            raise ReplayMiss(f"recorded {role} turn does not match its conversation request {key}")
+        sess = Session(output=rec["output"], text=rec.get("text", ""), transcript=rec.get("transcript", []),
+                       replayed=True, turns=rec.get("turns", 0))
+    else:
+        resume = previous.session_id if previous else None
+        sess = anyio.run(lambda: _run_live(system, prompt, schema=schema, tools=list(tools), model=model, effort=effort,
+                                           max_turns=max_turns, builtin_tools=builtin_tools, cwd=cwd,
+                                           permission_mode=permission_mode, budget_usd=budget_usd, resume=resume))
+        if conversation is not None and (not sess.session_id or previous and sess.session_id != resume):
+            raise RuntimeError("Claude did not return the expected continuing session")
+        if previous is not None and sess.session_cost_usd is not None:
+            sess.cost_usd = max(0.0, sess.session_cost_usd - (previous.session_cost_usd or 0.0))
+        f.write_text(json.dumps({"request": request, "output": sess.output, "text": sess.text,
+                                 "transcript": sess.transcript, "cost_usd": sess.cost_usd, "seconds": sess.seconds,
+                                 "session_cost_usd": sess.session_cost_usd, "turns": sess.turns,
+                                 "recorded_at": time.time()}, indent=2, default=str),
+                     encoding="utf-8")
     sess.request_hash = key
-    f.write_text(json.dumps({"request": request, "output": sess.output, "text": sess.text,
-                             "transcript": sess.transcript, "cost_usd": sess.cost_usd, "seconds": sess.seconds,
-                             "turns": sess.turns, "recorded_at": time.time()}, indent=2, default=str),
-                 encoding="utf-8")
+    if conversation is not None:
+        sess.continued_from = previous.request_hash if previous else None
+        conversation.last = sess
     return sess
 
 
