@@ -38,3 +38,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/attest-candidate"
           cp examples/ci/*.py "$RUNNER_TEMP/attest-candidate/"
           attest ci --repo "$RUNNER_TEMP/attest-candidate" --policy-repo examples/ci --require-proofs
+      - name: Fail closed when the isolation image is unavailable
+        env:
+          ATTEST_SANDBOX_IMAGE: attest-missing-image:ci
+        run: |
+          if attest ci --repo "$RUNNER_TEMP/attest-candidate" --policy-repo examples/ci --require-proofs >"$RUNNER_TEMP/isolation-error" 2>&1; then
+            echo 'Verification unexpectedly passed without an available sandbox image.' >&2
+            exit 1
+          fi
+          grep -F 'Docker isolation needs a local attest-missing-image:ci image' "$RUNNER_TEMP/isolation-error"

@@ -86,19 +86,21 @@ def export_test(store: Store, path: Path, function: str, args: list[Any], *, mod
                               for param, arg in zip(contract.signature.params, args, strict=True))
     expected = [_literal(kind, out) for out in allowed]
     test_id = sha([module, function, args, contract.revision, allowed])[:8]
-    comparison = (f"    assert _typed(actual) == _typed({expected[0]})\n" if len(expected) == 1 else
-                  f"    assert _typed(actual) in [_typed(value) for value in [{', '.join(expected)}]]\n")
-    program = (f"""# Attest regression from approved contract {contract.revision}.
-from dataclasses import fields, is_dataclass
-
-import {module} as _target
-
-
-{SHAPE}
-
-def test_{function}_{test_id}():
-    actual = _target.{function}({argument_code})
-{comparison}""")
+    lines = [f"# Attest regression from approved contract {contract.revision}."]
+    scalar = kind.kind in ("int", "bool", "str")
+    if not scalar:
+        lines.extend(["from dataclasses import fields, is_dataclass", ""])
+    lines.extend([f"import {module} as _target", "", ""])
+    if not scalar:
+        lines.extend([SHAPE.rstrip(), "", ""])
+    lines.extend([f"def test_{function}_{test_id}():", f"    actual = _target.{function}({argument_code})"])
+    if scalar:
+        lines.append(f"    assert type(actual) is {kind.kind}")
+        lines.append(f"    assert actual in ({', '.join(expected)},)" if len(expected) > 1
+                     else f"    assert actual == {expected[0]}")
+    else:
+        lines.append(f"    assert _typed(actual) in [_typed(value) for value in [{', '.join(expected)}]]"
+                     if len(expected) > 1 else f"    assert _typed(actual) == _typed({expected[0]})")
     with destination.open("x", encoding="utf-8", newline="\n") as file:
-        file.write(program)
+        file.write("\n".join(lines) + "\n")
     return {**case, "pytest": str(destination.resolve()), "expected": allowed}

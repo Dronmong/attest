@@ -85,8 +85,9 @@ certificate can run independently of the original checkout.
 * **No cheating proofs.** Models never write whole Lean files. Their text goes into fixed templates through a
   syntax gate, which rejects `sorry`, `axiom`, `native_decide`, `#eval`, metaprogramming, and similar. A second
   audit restates the theorem with fully qualified names and checks `#print axioms`.
-* **Isolation.** Lean builds and the code under test run in a Windows AppContainer. It has no network and can't see
-  your files except its own work folder. Escape tests (`tests/test_sandbox_escape.py`) confirm this.
+* **Isolation.** Lean checks and the code under test run in a Windows AppContainer by default. Linux CI
+  uses Docker with read-only worker files and runtime mounts, private scratch space, and no external network.
+  Explicit Docker mode fails if isolation is unavailable.
 * **Assumptions are regulated.** The proof agent may *propose* an expensive-to-prove fact. It's used only after
   passing every gate: it doesn't mention your code, it ranges over plain data only, testing finds no
   counterexample, the cheap tactics can't prove it, an independent model reviews it, and you approve it. It then
@@ -193,14 +194,27 @@ same arguments against the current saved file.
 | `attest mcp` | MCP server over stdio |
 
 For pull-request checks, copy [the GitHub Actions template](integrations/github/attest.yml) to
-`.github/workflows/attest.yml`. Commit the approved contract pointers and revisions under `.attest/contracts`
-and any saved decisions and supplied proofs. Set the repository variable `ATTEST_REQUIRE_PROOFS` to `true`
-to fail when a proof or translation is open. The job summary shows Python checks, CPython agreement,
-Lean proof status, and a witness if the code violates a requirement. [Strict CI example](examples/ci)
+`.github/workflows/attest.yml`. Set `ATTEST_REVISION` to the full commit SHA of a trusted Attest build that
+includes Docker support. Keep approved contracts, decisions, and supplied proofs on the base branch.
+The job uses a separate policy checkout and runs the proposed code only inside isolated workers. Set
+`ATTEST_REQUIRE_PROOFS` to `true` to fail when a proof or translation is open. If you make the result a
+required check, protect the workflow definition through your repository's rules so pull requests can't
+change their own check. [Strict CI example](examples/ci)
+
+On Linux with a local Docker daemon and a uv-managed Python, run `docker pull ubuntu:24.04` and
+`ATTEST_SANDBOX=docker uv run --managed-python attest ci --repo .`. Attest uses the local image and leaves
+networking disabled inside each worker.
 
 Copy the `args` array from a witness in `attest check --json` to `attest reproduce --args` while iterating
 on a fix. Reproduce checks only that input. The exit status is 0 for a passing case, 1 for a violation,
-and 2 for an excluded input or an inconclusive check. Run `attest check` for the broader evidence.
+and 2 for an excluded input or an inconclusive check. With `--pytest test_regression.py --module package.logic`,
+it can export a failing case as a standalone test. Use a saved confirmed example or supply the confirmed return
+value as JSON with `--expect`. Attest checks it against the approved contract and writes a new file. The test
+runs in ordinary pytest without Attest or Lean. A successful export of a failing case still exits with status 1.
+
+Use `attest check --cases review-inputs.json --json` to check reviewer-selected inputs before generated cases.
+The file is a JSON array of positional-argument arrays. The JSON result includes Python, Lean oracle, proof,
+and first-witness timings. First-witness timing measures when the check recognizes a violation internally.
 
 To verify a function through its helpers, approve each helper contract against the file that defines it.
 For example, `attest verify logic.py::positive --contract positive.json --no-agent` saves the reviewed contract.
