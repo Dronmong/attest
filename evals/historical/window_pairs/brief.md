@@ -1,0 +1,1 @@
+Return the sliding windows of a finite list of integers in input order. Use a width of two, a stride of one, and integer zero as the padding value. When the width exceeds the input length, use the padding value for missing entries. For example, `[4, 5, 6]` gives `[(4, 5), (5, 6)]`, and `[4]` gives `[(4, 0)]`.

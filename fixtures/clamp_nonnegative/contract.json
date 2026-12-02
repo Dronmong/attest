@@ -1,0 +1,15 @@
+{
+  "function": "clamp_nonnegative",
+  "signature": {"function": "clamp_nonnegative", "params": [{"name": "x", "py_type": "int"}], "returns": "int"},
+  "pre": [],
+  "post": [
+    {"id": "c1", "english": "Nonnegative inputs are returned unchanged.", "lean": "decide (0 ≤ x → result = x)", "source": "brief"},
+    {"id": "c2", "english": "Negative inputs are clamped to 0.", "lean": "decide (x < 0 → result = 0)", "source": "brief"}
+  ],
+  "examples": [
+    {"args": [5], "accepted": [5], "source": "brief"},
+    {"args": [-1], "accepted": [0], "source": "brief"},
+    {"args": [0], "accepted": [0], "source": "brief"}
+  ],
+  "drafted_by": "fixture:hand-written"
+}

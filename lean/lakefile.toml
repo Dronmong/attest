@@ -1,0 +1,6 @@
+name = "attest"
+version = "0.1.0"
+defaultTargets = ["Attest"]
+
+[[lean_lib]]
+name = "Attest"

@@ -1,0 +1,29 @@
+[
+  {
+    "args": [
+      9,
+      0,
+      5
+    ],
+    "wrong": 4,
+    "why": "the interval is closed: hi is allowed"
+  },
+  {
+    "args": [
+      5,
+      0,
+      5
+    ],
+    "wrong": 4,
+    "why": "x equal to hi is kept"
+  },
+  {
+    "args": [
+      -3,
+      0,
+      5
+    ],
+    "wrong": -3,
+    "why": "below the interval"
+  }
+]

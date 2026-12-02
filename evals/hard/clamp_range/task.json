@@ -1,0 +1,13 @@
+{
+  "task_id": "clamp_range",
+  "brief": "brief.md",
+  "target_file": "bounds.py",
+  "function": "clamp_range",
+  "signature": "def clamp_range(x: int, lo: int, hi: int) -> int",
+  "project": "project",
+  "scripted_revisions": [
+    "revisions/1_seeded.py",
+    "revisions/2_correct.py"
+  ],
+  "intent": "intent.py"
+}

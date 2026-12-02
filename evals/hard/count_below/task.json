@@ -1,0 +1,13 @@
+{
+  "task_id": "count_below",
+  "brief": "brief.md",
+  "target_file": "search.py",
+  "function": "count_below",
+  "signature": "def count_below(xs: list[int], t: int) -> int",
+  "project": "project",
+  "scripted_revisions": [
+    "revisions/1_seeded.py",
+    "revisions/2_correct.py"
+  ],
+  "intent": "intent.py"
+}

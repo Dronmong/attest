@@ -1,0 +1,13 @@
+{
+  "task_id": "clamp_nonnegative",
+  "brief": "brief.md",
+  "target_file": "math_utils.py",
+  "function": "clamp_nonnegative",
+  "signature": "def clamp_nonnegative(x: int) -> int",
+  "project": "project",
+  "scripted_revisions": [
+    "revisions/1_seeded.py",
+    "revisions/2_correct.py"
+  ],
+  "intent": "intent.py"
+}

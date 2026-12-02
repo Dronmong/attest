@@ -1,0 +1,13 @@
+{
+  "task_id": "chunk_sums",
+  "brief": "brief.md",
+  "target_file": "batches.py",
+  "function": "chunk_sums",
+  "signature": "def chunk_sums(xs: list[int], size: int) -> list[int]",
+  "project": "project",
+  "scripted_revisions": [
+    "revisions/1_seeded.py",
+    "revisions/2_correct.py"
+  ],
+  "intent": "intent.py"
+}

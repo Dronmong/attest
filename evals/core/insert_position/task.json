@@ -1,0 +1,13 @@
+{
+  "task_id": "insert_position",
+  "brief": "brief.md",
+  "target_file": "search.py",
+  "function": "insert_position",
+  "signature": "def insert_position(xs: list[int], target: int) -> int",
+  "project": "project",
+  "scripted_revisions": [
+    "revisions/1_seeded.py",
+    "revisions/2_correct.py"
+  ],
+  "intent": "intent.py"
+}

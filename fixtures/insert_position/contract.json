@@ -1,0 +1,19 @@
+{
+  "function": "insert_position",
+  "signature": {"function": "insert_position", "params": [{"name": "xs", "py_type": "list[int]"}, {"name": "target", "py_type": "int"}], "returns": "int"},
+  "pre": [
+    {"id": "p1", "english": "xs is sorted in ascending order.", "lean": "isSorted xs", "source": "docstring"}
+  ],
+  "post": [
+    {"id": "c1", "english": "The result is a position from 0 to len(xs).", "lean": "isInsertionIndex xs result", "source": "docstring"},
+    {"id": "c2", "english": "Every element before the result is less than target.", "lean": "allBefore xs result (fun v => decide (v < target))", "source": "docstring"},
+    {"id": "c3", "english": "Every element from the result on is at least target.", "lean": "allFrom xs result (fun v => decide (target ≤ v))", "source": "docstring"}
+  ],
+  "examples": [
+    {"args": [[1, 3, 5], 4], "accepted": [2], "source": "docstring"},
+    {"args": [[1], 2], "accepted": [1], "source": "docstring"},
+    {"args": [[], 7], "accepted": [0], "source": "docstring"},
+    {"args": [[2, 2, 2], 2], "accepted": [0], "source": "docstring"}
+  ],
+  "drafted_by": "fixture:hand-written"
+}

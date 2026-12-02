@@ -1,0 +1,41 @@
+[
+  {
+    "args": [
+      [
+        2,
+        1,
+        2
+      ]
+    ],
+    "wrong": [
+      1,
+      2
+    ],
+    "why": "keep first occurrences in order"
+  },
+  {
+    "args": [
+      [
+        3,
+        3
+      ]
+    ],
+    "wrong": [
+      3,
+      3
+    ],
+    "why": "no repeats"
+  },
+  {
+    "args": [
+      [
+        1,
+        2
+      ]
+    ],
+    "wrong": [
+      1
+    ],
+    "why": "nothing dropped"
+  }
+]

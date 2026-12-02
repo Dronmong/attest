@@ -1,0 +1,30 @@
+[
+  {
+    "args": [
+      [
+        3,
+        1,
+        2
+      ]
+    ],
+    "wrong": [
+      0,
+      -2,
+      -1
+    ],
+    "why": "the smallest reading becomes zero"
+  },
+  {
+    "args": [
+      [
+        5,
+        4
+      ]
+    ],
+    "wrong": [
+      0,
+      -1
+    ],
+    "why": "no reading goes negative"
+  }
+]

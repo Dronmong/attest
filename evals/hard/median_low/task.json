@@ -1,0 +1,13 @@
+{
+  "task_id": "median_low",
+  "brief": "brief.md",
+  "target_file": "stats.py",
+  "function": "median_low",
+  "signature": "def median_low(xs: list[int]) -> int",
+  "project": "project",
+  "scripted_revisions": [
+    "revisions/1_seeded.py",
+    "revisions/2_correct.py"
+  ],
+  "intent": "intent.py"
+}

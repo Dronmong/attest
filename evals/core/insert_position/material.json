@@ -1,0 +1,42 @@
+[
+  {
+    "args": [
+      [
+        1
+      ],
+      2
+    ],
+    "wrong": 0,
+    "why": "insert at the end"
+  },
+  {
+    "args": [
+      [
+        2,
+        2
+      ],
+      2
+    ],
+    "wrong": 1,
+    "why": "leftmost among equals"
+  },
+  {
+    "args": [
+      [],
+      5
+    ],
+    "wrong": 1,
+    "why": "empty list"
+  },
+  {
+    "args": [
+      [
+        1,
+        3
+      ],
+      3
+    ],
+    "wrong": 2,
+    "why": "leftmost, before the equal element"
+  }
+]

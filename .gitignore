@@ -1,0 +1,22 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+lean/.lake/
+**/.attest/runs/
+**/.attest/build/
+**/.attest/worktrees/
+**/.attest/tmp/
+**/.attest/reviews/
+**/.attest/replays/
+**/.attest-mutants/
+evals/results/*/work/
+integrations/vscode/node_modules/
+integrations/vscode/out/
+
+# Local run data and archived model sessions
+**/.attest/
+**/recordings/
+*.log
+.env
+.env.*

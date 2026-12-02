@@ -1,0 +1,35 @@
+[
+  {
+    "args": [
+      [
+        5,
+        5,
+        1
+      ]
+    ],
+    "wrong": 5,
+    "why": "duplicates of the maximum do not count"
+  },
+  {
+    "args": [
+      [
+        2,
+        7,
+        7,
+        3
+      ]
+    ],
+    "wrong": 7,
+    "why": "distinct values"
+  },
+  {
+    "args": [
+      [
+        1,
+        9
+      ]
+    ],
+    "wrong": 10,
+    "why": "sanity"
+  }
+]

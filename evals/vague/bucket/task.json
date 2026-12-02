@@ -1,0 +1,13 @@
+{
+  "task_id": "bucket",
+  "brief": "brief.md",
+  "target_file": "histogram.py",
+  "function": "bucket",
+  "signature": "def bucket(x: int, width: int) -> int",
+  "project": "project",
+  "scripted_revisions": [
+    "revisions/1_seeded.py",
+    "revisions/2_correct.py"
+  ],
+  "intent": "intent.py"
+}

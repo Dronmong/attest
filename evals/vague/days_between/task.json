@@ -1,0 +1,13 @@
+{
+  "task_id": "days_between",
+  "brief": "brief.md",
+  "target_file": "dates.py",
+  "function": "days_between",
+  "signature": "def days_between(a: int, b: int) -> int",
+  "project": "project",
+  "scripted_revisions": [
+    "revisions/1_seeded.py",
+    "revisions/2_correct.py"
+  ],
+  "intent": "intent.py"
+}

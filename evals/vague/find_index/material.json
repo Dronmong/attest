@@ -1,0 +1,25 @@
+[
+  {
+    "args": [
+      [
+        1,
+        2,
+        1
+      ],
+      1
+    ],
+    "wrong": 0,
+    "why": "the newest (last) occurrence"
+  },
+  {
+    "args": [
+      [
+        4,
+        4
+      ],
+      4
+    ],
+    "wrong": 0,
+    "why": "the newest (last) occurrence"
+  }
+]

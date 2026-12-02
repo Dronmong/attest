@@ -1,0 +1,10 @@
+{
+  "task_id": "window_pairs",
+  "brief": "brief.md",
+  "project": "project",
+  "target_file": "windows.py",
+  "function": "window_pairs",
+  "signature": "def window_pairs(xs: list[int]) -> list[tuple[int, int]]",
+  "scripted_revisions": ["project/windows.py", "held_out/windows.py"],
+  "intent": "held_out/windows.py"
+}

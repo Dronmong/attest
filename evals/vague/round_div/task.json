@@ -1,0 +1,13 @@
+{
+  "task_id": "round_div",
+  "brief": "brief.md",
+  "target_file": "money.py",
+  "function": "round_div",
+  "signature": "def round_div(num: int, den: int) -> int",
+  "project": "project",
+  "scripted_revisions": [
+    "revisions/1_seeded.py",
+    "revisions/2_correct.py"
+  ],
+  "intent": "intent.py"
+}

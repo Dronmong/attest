@@ -1,0 +1,10 @@
+{
+  "task_id": "merge_ranges",
+  "brief": "brief.md",
+  "target_file": "ranges.py",
+  "function": "merge_ranges",
+  "signature": "def merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]",
+  "project": "project",
+  "scripted_revisions": ["revisions/1_merges_touching.py"],
+  "intent": "intent.py"
+}

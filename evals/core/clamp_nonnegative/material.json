@@ -1,0 +1,23 @@
+[
+  {
+    "args": [
+      -1
+    ],
+    "wrong": 1,
+    "why": "negatives clamp to 0"
+  },
+  {
+    "args": [
+      -7
+    ],
+    "wrong": -7,
+    "why": "negatives are not kept"
+  },
+  {
+    "args": [
+      4
+    ],
+    "wrong": 0,
+    "why": "nonnegatives are kept"
+  }
+]

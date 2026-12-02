@@ -1,0 +1,18 @@
+[
+  {
+    "args": [
+      5,
+      2
+    ],
+    "wrong": -3,
+    "why": "a distance is never negative"
+  },
+  {
+    "args": [
+      10,
+      0
+    ],
+    "wrong": -10,
+    "why": "a distance is never negative"
+  }
+]

@@ -1,0 +1,10 @@
+{
+  "function": "window_pairs",
+  "signature": {"function": "window_pairs", "params": [{"name": "xs", "py_type": "list[int]"}], "returns": "list[tuple[int, int]]"},
+  "drafted_by": "fixture:hand-written retrospective contract",
+  "post": [
+    {"id": "c_empty", "english": "Empty input produces no windows", "lean": "if xs.isEmpty then result == [] else true", "source": "user", "source_detail": "Upstream fix in more-itertools #645"},
+    {"id": "c_single", "english": "A singleton is padded with zero on the right", "lean": "match xs with | [x] => result == [(x, 0)] | _ => true", "source": "docstring", "source_detail": "Pre-fix windowed padding documentation"},
+    {"id": "c_order", "english": "Longer inputs give consecutive pairs in input order", "lean": "if 2 <= xs.length then result == List.zip xs xs.tail else true", "source": "docstring", "source_detail": "Pre-fix windowed stride documentation"}
+  ]
+}

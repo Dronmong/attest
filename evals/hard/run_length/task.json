@@ -1,0 +1,13 @@
+{
+  "task_id": "run_length",
+  "brief": "brief.md",
+  "target_file": "codec.py",
+  "function": "run_length",
+  "signature": "def run_length(xs: list[int]) -> list[tuple[int, int]]",
+  "project": "project",
+  "scripted_revisions": [
+    "revisions/1_seeded.py",
+    "revisions/2_correct.py"
+  ],
+  "intent": "intent.py"
+}

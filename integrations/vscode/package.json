@@ -1,0 +1,34 @@
+{
+  "name": "attest-vscode",
+  "displayName": "Attest",
+  "description": "Check that Python functions do what you meant: implementation-blind contracts, tests, and Lean proofs.",
+  "version": "0.1.0",
+  "publisher": "attest",
+  "license": "UNLICENSED",
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Testing", "Linters"],
+  "activationEvents": ["onLanguage:python"],
+  "main": "./out/extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "attest.verifyFunction", "title": "Attest: Verify this function" },
+      { "command": "attest.checkFunction", "title": "Attest: Re-check against the approved contract" },
+      { "command": "attest.driftFunction", "title": "Attest: Review a specification change" },
+      { "command": "attest.buildFromBrief", "title": "Attest: Build and verify this function from a brief" },
+      { "command": "attest.buildAndVerify", "title": "Attest: Build and verify (task file)" },
+      { "command": "attest.openReport", "title": "Attest: Open the latest report" }
+    ],
+    "configuration": {
+      "title": "Attest",
+      "properties": {
+        "attest.command": { "type": "string", "default": "attest", "description": "Attest executable and fixed arguments. Quote paths containing spaces. Example: uv --directory 'C:/path to/attest' run attest." },
+        "attest.mutation": { "type": "boolean", "default": false, "description": "Run mutation testing on every verification." },
+        "attest.replay": { "type": "boolean", "default": false, "description": "Use recorded model sessions for verification and builds." },
+        "attest.nativeQuestions": { "type": "boolean", "default": true, "description": "Show build intent questions in VS Code. Disable to answer them in the terminal." },
+        "attest.buildAgent": { "type": "string", "enum": ["sdk", "codex", "scripted"], "default": "sdk", "description": "Coding agent for Build and verify. Use scripted for checked-in demo revisions." }
+      }
+    }
+  },
+  "scripts": { "compile": "tsc -p ./", "watch": "tsc -watch -p ./" },
+  "devDependencies": { "@types/vscode": "^1.90.0", "@types/node": "^20.0.0", "typescript": "^5.4.0" }
+}

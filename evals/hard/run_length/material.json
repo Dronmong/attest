@@ -1,0 +1,66 @@
+[
+  {
+    "args": [
+      [
+        5
+      ]
+    ],
+    "wrong": [],
+    "why": "the last run is kept"
+  },
+  {
+    "args": [
+      [
+        1,
+        1,
+        2
+      ]
+    ],
+    "wrong": [
+      [
+        1,
+        2
+      ]
+    ],
+    "why": "the last run is kept"
+  },
+  {
+    "args": [
+      [
+        1,
+        2,
+        1
+      ]
+    ],
+    "wrong": [
+      [
+        1,
+        2
+      ],
+      [
+        2,
+        1
+      ]
+    ],
+    "why": "every run appears"
+  },
+  {
+    "args": [
+      [
+        3,
+        3
+      ]
+    ],
+    "wrong": [
+      [
+        3,
+        1
+      ],
+      [
+        3,
+        1
+      ]
+    ],
+    "why": "runs are maximal"
+  }
+]

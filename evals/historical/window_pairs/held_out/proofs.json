@@ -1,0 +1,92 @@
+{
+  "tactics": {
+    "c_empty": [
+      "rw [windows_ok]",
+      "cases xs <;> simp [c_empty, List.isEmpty]"
+    ],
+    "c_single": [
+      "rw [windows_ok]",
+      "cases xs with",
+      "| nil => rfl",
+      "| cons a xs => cases xs <;> simp [c_single]"
+    ],
+    "c_order": [
+      "rw [windows_ok]",
+      "cases xs with",
+      "| nil => rfl",
+      "| cons a xs => cases xs <;> simp [c_order]"
+    ]
+  },
+  "lemmas": [
+    {
+      "name": "window_loop",
+      "statement": [
+        "∀ (ys pref : List Int) (acc : List (Int × Int)),",
+        "    loop_4 (pref ++ ys) ((pref ++ ys).length - (1 : Int)) (pref.length : Int) acc =",
+        "      .ok (.inr (acc ++ ys.zip ys.tail))"
+      ],
+      "tactics": [
+        "intro ys",
+        "induction ys with",
+        "| nil =>",
+        "  intro pref acc",
+        "  rw [loop_4.eq_1]",
+        "  simp only [List.append_nil, List.tail_nil, List.zip_nil_left]",
+        "  split",
+        "  · omega",
+        "  · rfl",
+        "| cons a ys ih =>",
+        "  intro pref acc",
+        "  cases ys with",
+        "  | nil =>",
+        "    rw [loop_4.eq_1]",
+        "    simp only [List.length_append, List.length_cons, List.length_nil, Int.natCast_add, Int.natCast_zero, Int.natCast_one]",
+        "    split",
+        "    · omega",
+        "    · simp",
+        "  | cons b tail =>",
+        "    rw [loop_4.eq_1]",
+        "    have active : (pref.length : Int) < ((pref ++ a :: b :: tail).length : Int) - 1 := by",
+        "      simp only [List.length_append, List.length_cons, Int.natCast_add, Int.natCast_one]",
+        "      omega",
+        "    rw [if_pos active]",
+        "    have get_a : py_getitem (pref ++ a :: b :: tail) (pref.length : Int) = .ok a := by",
+        "      rw [py_getitem_of_bounds _ _ (by omega) (by omega)]",
+        "      simp [List.getElem_append_right]",
+        "    have get_b : py_getitem (pref ++ a :: b :: tail) ((pref.length : Int) + 1) = .ok b := by",
+        "      rw [py_getitem_of_bounds _ _ (by omega) (by omega)]",
+        "      simp [List.getElem_append_right, Int.toNat_add]",
+        "    dsimp only",
+        "    rw [get_a, get_b]",
+        "    simpa [List.append_assoc, List.length_append, Int.natCast_add, List.zip_cons_cons] using",
+        "      ih (pref ++ [a]) (acc ++ [(a, b)])"
+      ]
+    },
+    {
+      "name": "windows_ok",
+      "statement": [
+        "∀ xs : List Int,",
+        "    model xs = .ok (match xs with",
+        "      | [] => []",
+        "      | [a] => [(a, 0)]",
+        "      | a :: b :: tail => (a :: b :: tail).zip (b :: tail))"
+      ],
+      "tactics": [
+        "intro xs",
+        "cases xs with",
+        "| nil => rfl",
+        "| cons a xs =>",
+        "  cases xs with",
+        "  | nil => rfl",
+        "  | cons b tail =>",
+        "    unfold model",
+        "    have len0 : ((a :: b :: tail).length : Int) ≠ 0 := by simp; omega",
+        "    have len1 : ((a :: b :: tail).length : Int) ≠ 1 := by simp; omega",
+        "    rw [if_neg len0, if_neg len1]",
+        "    have h := window_loop (a :: b :: tail) [] []",
+        "    simp only [List.nil_append, List.length_nil, Int.natCast_zero, List.tail_cons] at h",
+        "    simp only [h]"
+      ]
+    }
+  ]
+}

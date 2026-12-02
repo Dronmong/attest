@@ -1,0 +1,5 @@
+[
+  {"args": [[]], "wrong": [[0, 0]], "why": "An empty input must produce zero windows."},
+  {"args": [[7]], "wrong": [], "why": "A singleton still produces one padded window."},
+  {"args": [[3, 1, 4]], "wrong": [[1, 4], [3, 1]], "why": "The windows must stay in input order."}
+]

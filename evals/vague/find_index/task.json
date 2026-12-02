@@ -1,0 +1,13 @@
+{
+  "task_id": "find_index",
+  "brief": "brief.md",
+  "target_file": "search.py",
+  "function": "find_index",
+  "signature": "def find_index(xs: list[int], v: int) -> int",
+  "project": "project",
+  "scripted_revisions": [
+    "revisions/1_seeded.py",
+    "revisions/2_correct.py"
+  ],
+  "intent": "intent.py"
+}

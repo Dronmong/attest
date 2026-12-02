@@ -1,0 +1,18 @@
+[
+  {
+    "args": [
+      -1,
+      2
+    ],
+    "wrong": 0,
+    "why": "halves round away from zero"
+  },
+  {
+    "args": [
+      -3,
+      2
+    ],
+    "wrong": -1,
+    "why": "halves round away from zero"
+  }
+]

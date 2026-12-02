@@ -1,0 +1,18 @@
+[
+  {
+    "args": [
+      -1,
+      10
+    ],
+    "wrong": 0,
+    "why": "-1 lies in bucket [-10, 0), index -1"
+  },
+  {
+    "args": [
+      -15,
+      10
+    ],
+    "wrong": -1,
+    "why": "-15 lies in bucket [-20, -10), index -2"
+  }
+]

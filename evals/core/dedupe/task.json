@@ -1,0 +1,13 @@
+{
+  "task_id": "dedupe",
+  "brief": "brief.md",
+  "target_file": "listutil.py",
+  "function": "dedupe",
+  "signature": "def dedupe(xs: list[int]) -> list[int]",
+  "project": "project",
+  "scripted_revisions": [
+    "revisions/1_seeded.py",
+    "revisions/2_correct.py"
+  ],
+  "intent": "intent.py"
+}

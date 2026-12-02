@@ -1,0 +1,41 @@
+[
+  {
+    "args": [
+      [
+        1,
+        2,
+        3
+      ],
+      2
+    ],
+    "wrong": [
+      3
+    ],
+    "why": "the short last chunk is included"
+  },
+  {
+    "args": [
+      [
+        4
+      ],
+      3
+    ],
+    "wrong": [],
+    "why": "one short chunk"
+  },
+  {
+    "args": [
+      [
+        1,
+        1,
+        1,
+        1
+      ],
+      2
+    ],
+    "wrong": [
+      4
+    ],
+    "why": "one sum per chunk"
+  }
+]

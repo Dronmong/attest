@@ -1,0 +1,8 @@
+{
+  "upstream": "https://github.com/more-itertools/more-itertools/pull/645",
+  "before_revision": "8a27da60d70fbfc348b124ce89733d8a7104977a",
+  "fixed_revision": "9a1168a13e38e35396d1f4722f4a204f585cdda1",
+  "input": [[]],
+  "before_output": [[0, 0]],
+  "fixed_output": []
+}

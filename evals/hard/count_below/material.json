@@ -1,0 +1,33 @@
+[
+  {
+    "args": [
+      [
+        1,
+        2,
+        2,
+        3
+      ],
+      2
+    ],
+    "wrong": 3,
+    "why": "strictly less: equal elements are not counted"
+  },
+  {
+    "args": [
+      [
+        5
+      ],
+      5
+    ],
+    "wrong": 1,
+    "why": "strictly less"
+  },
+  {
+    "args": [
+      [],
+      1
+    ],
+    "wrong": 1,
+    "why": "empty list"
+  }
+]

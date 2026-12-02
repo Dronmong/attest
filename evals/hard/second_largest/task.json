@@ -1,0 +1,13 @@
+{
+  "task_id": "second_largest",
+  "brief": "brief.md",
+  "target_file": "ranking.py",
+  "function": "second_largest",
+  "signature": "def second_largest(xs: list[int]) -> int",
+  "project": "project",
+  "scripted_revisions": [
+    "revisions/1_seeded.py",
+    "revisions/2_correct.py"
+  ],
+  "intent": "intent.py"
+}

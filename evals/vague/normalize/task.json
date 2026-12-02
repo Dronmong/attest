@@ -1,0 +1,13 @@
+{
+  "task_id": "normalize",
+  "brief": "brief.md",
+  "target_file": "readings.py",
+  "function": "normalize",
+  "signature": "def normalize(xs: list[int]) -> list[int]",
+  "project": "project",
+  "scripted_revisions": [
+    "revisions/1_seeded.py",
+    "revisions/2_correct.py"
+  ],
+  "intent": "intent.py"
+}
