@@ -58,4 +58,4 @@ def test_lean_checks_generated_files_without_mounting_their_directory(tmp_path):
     (tmp_path / "host-only.txt").write_text("attest-host-canary", encoding="utf-8")
     target.write_text('import Attest\n#eval System.FilePath.pathExists "host-only.txt"\n', encoding="utf-8")
     run = toolchain.check_file(target, timeout=30)
-    assert run.ok and any(m.text.strip() == "false" for m in run.infos), run.error_text()
+    assert run.ok and any(m.text.strip() == "false" for m in run.infos()), run.error_text()
