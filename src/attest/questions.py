@@ -121,8 +121,11 @@ class ConsoleAsker(Asker):
                           style="yellow")
         for ex in narrowed:
             call = show_args(contract.function, ex.args, types)
-            console.print(f"  Draft example {call} narrows from {_fmt(ex.before)} to {_fmt(ex.after)}.", markup=False)
-        return Confirm.ask("  Save this as a rule for future checks?", default=False)
+            change = (f"narrows from {_fmt(ex.before)} to {_fmt(ex.after)}" if ex.after else
+                      f"would be removed (the rule excludes {_fmt(ex.before)})")
+            console.print(f"  Draft example from {ex.source}: {call} {change}.", markup=False)
+        prompt = "  Save the rule and these draft example changes?" if narrowed else "  Save this as a rule for future checks?"
+        return Confirm.ask(prompt, default=False)
 
     def approve(self, contract: Contract) -> ApprovalChoice:
         if self.auto_approve:
@@ -257,7 +260,7 @@ def apply_answer(contract: Contract, q: OpenQuestion, a: Answer, run_id: str) ->
                  answered_by=a.answered_by, contract_revision=contract.revision, run_id=run_id)
     c = contract.model_copy(deep=True)
     # The decision supersedes any draft example for the same input (drafts list every reading while undecided).
-    c.examples = [e for e in c.examples if e.args != q.args]
+    c.examples = [e for e in c.examples if e.args != q.args or e.source in {"user", "decision", "test"}]
     c.examples.append(Example(args=q.args, accepted=a.accepted, scope=a.scope, source="user",
                               note=f"decision {d.id}: {q.question}"))
     if a.scope == "rule" and a.rule_lean:

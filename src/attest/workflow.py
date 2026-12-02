@@ -11,6 +11,7 @@ from .lean.proof_inputs import ProofInputs
 from .records import Contract, LeanModel, Snapshot
 from .report import terminal
 from .report.certificate import write_certificate
+from .sources import snapshot_of
 from .store import EventLog, Store
 
 
@@ -39,11 +40,6 @@ def interactive_console() -> bool:
             return False
         return bool(ctypes.windll.kernel32.GetConsoleMode(h, ctypes.byref(mode)))
     return True
-
-
-def snapshot_of(path: Path, function: str, label: str = "") -> Snapshot:
-    return Snapshot(path=str(path), function=function, source=path.read_text(encoding="utf-8"),
-                    label=label or "working tree").finalize()
 
 
 def load_contract(p: Path) -> Contract:
@@ -77,9 +73,24 @@ def repo_proofs(store: Store, function: str, prove: bool, explicit: ProofInputs 
 def finish(store: Store, run_id: str, snap_path: Path, snapshot: Snapshot, contract: Contract,
            model: LeanModel | None, approved: bool, cfg: EvidenceConfig, prove: bool, proof_agent,
            log: EventLog, unsupported: list[str] = (), mutation: bool = False, *,
-           proof_inputs: ProofInputs | None = None, recheck_decisions: bool = False) -> pipeline.VerifyOutcome:
+           proof_inputs: ProofInputs | None = None, recheck_decisions: bool = False,
+           approval_source: Path | None = None, review_cases: list[list[Any]] | None = None) -> pipeline.VerifyOutcome:
+    helpers = {}
+    if prove and model is not None and model.provenance == "py2lean" and "def fn_" in model.text:
+        source = (approval_source or snap_path).resolve()
+        root = source.parents[len(Path(snapshot.entry).parts) - 1] if snapshot.entry else source.parent
+        sources = {source: snapshot.entry, **{root / name: name for name in snapshot.modules}}
+        for function, location in store.approved_functions():
+            if location is None:
+                continue
+            path = (store.repo / location).resolve()
+            if path in sources and (path != source or function != snapshot.function):
+                helper = store.approved_contract(function, source=path)
+                if helper is not None and helper.function == function:
+                    helpers[sources[path], function] = helper
     out = pipeline.verify(snap_path, snapshot, contract, model, approved=approved, build_root=store.build, cfg=cfg,
-                          prove=prove, proof_agent=proof_agent, log=log, mutation=mutation, proof_inputs=proof_inputs)
+                          prove=prove, proof_agent=proof_agent, log=log, mutation=mutation, proof_inputs=proof_inputs,
+                          approved_helpers=helpers, review_cases=review_cases)
     out.result.unsupported = list(unsupported)
     if unsupported and out.result.verdict in ("tested", "open"):
         out.result.summary += " (Lean model unavailable: unsupported Python)"
@@ -88,7 +99,7 @@ def finish(store: Store, run_id: str, snap_path: Path, snapshot: Snapshot, contr
     if out.result.verdict != "violation" and any(p.status.startswith("proved") for p in out.result.proofs):
         cert = store.root / "certificates" / f"{contract.function}-{snapshot.revision[:8]}-{contract.revision[:8]}"
         write_certificate(cert, out.result, contract, model, snapshot, out.attempts, out.cases)
-        out.result.certificate = str(cert.relative_to(store.repo))
+        out.result.certificate = str(cert.relative_to(store.repo) if cert.is_relative_to(store.repo) else cert)
     rd = store.run_dir(run_id)
     (rd / "result.json").write_text(out.result.model_dump_json(indent=2), encoding="utf-8")
     log("result", verdict=out.result.verdict, certificate=out.result.certificate)
@@ -105,7 +116,7 @@ def standalone_verify(store: Store, path: Path, function: str, *, contract_path:
     cfg = cfg or EvidenceConfig()
     run_id = store.new_run_id()
     log = EventLog(store.run_dir(run_id) / "events.jsonl")
-    snapshot = snapshot_of(path, function)
+    snapshot = snapshot_of(path, function, boundary=store.repo)
     log("run_started", mode="verify", target=f"{path}::{function}", source=snapshot.revision)
     terminal.rule(f"{function}")
 
@@ -202,7 +213,7 @@ def check_decisions(store: Store, out: pipeline.VerifyOutcome, contract: Contrac
 
 def check(store: Store, path: Path, function: str, *, cfg: EvidenceConfig | None = None, prove: bool = True,
           use_agent: bool = False, replay: bool = False, mutation: bool = False,
-          proof_inputs: ProofInputs | None = None) -> pipeline.VerifyOutcome:
+          proof_inputs: ProofInputs | None = None, review_cases: list[list[Any]] | None = None) -> pipeline.VerifyOutcome:
     """Re-check a (later) revision against the approved contract and every saved decision."""
     cfg = cfg or EvidenceConfig()
     saved = store.approved_contract(function)
@@ -210,7 +221,7 @@ def check(store: Store, path: Path, function: str, *, cfg: EvidenceConfig | None
         raise SystemExit(f"no approved contract for {function} in {store.root}; run `attest verify` or `attest build` first")
     run_id = store.new_run_id()
     log = EventLog(store.run_dir(run_id) / "events.jsonl")
-    snapshot = snapshot_of(path, function)
+    snapshot = snapshot_of(path, function, boundary=store.repo)
     log("run_started", mode="check", target=f"{path}::{function}", source=snapshot.revision)
     terminal.rule(f"check {function}")
     contract = pipeline.contract_with_decisions(saved, store.decisions(function))
@@ -226,7 +237,7 @@ def check(store: Store, path: Path, function: str, *, cfg: EvidenceConfig | None
         from .agents.proof import make_proof_agent
         proof_agent = make_proof_agent(store, replay=replay, log=log, approver=default_approver())
     out = finish(store, run_id, path, snapshot, contract, model, True, cfg, prove, proof_agent, log, unsupported,
-                 mutation=mutation, proof_inputs=proof_inputs, recheck_decisions=True)
+                 mutation=mutation, proof_inputs=proof_inputs, recheck_decisions=True, review_cases=review_cases)
     terminal.result(out.result, contract)
     save_report(store, run_id, contract, out)
     return out
@@ -234,8 +245,6 @@ def check(store: Store, path: Path, function: str, *, cfg: EvidenceConfig | None
 
 def reproduce(store: Store, path: Path, function: str, args: list[Any]) -> dict:
     """Recheck one call against the approved requirements without searching for proofs or cases."""
-    from tempfile import TemporaryDirectory
-
     from .evidence.engine import Evidence, _key
     from .pytypes import parse_type, show_args, to_python
 
@@ -254,12 +263,9 @@ def reproduce(store: Store, path: Path, function: str, args: list[Any]) -> dict:
         except (TypeError, ValueError) as e:
             raise ValueError(f"invalid argument {param.name}: {e}") from e
 
-    snapshot = snapshot_of(path, function)
-    with TemporaryDirectory(prefix="attest-reproduce-") as tmp:
-        source = Path(tmp) / path.name
-        source.write_text(snapshot.source, encoding="utf-8")
-        evidence = Evidence(contract, source, None, store.build)
-        case = evidence.evaluate([args])[0]
+    snapshot = snapshot_of(path, function, boundary=store.repo)
+    evidence = Evidence(contract, path, None, store.build, snapshot=snapshot)
+    case = evidence.evaluate([args])[0]
 
     checks = [
         {"id": clause.id, "requirement": clause.english, "kind": kind, "holds": verdicts[clause.id]}

@@ -16,7 +16,7 @@ from ..records import Contract, EvidenceBundle, Signature, Snapshot
 from ..report import terminal
 from ..store import EventLog, Store
 from . import spec
-from .llm import ReplayMiss
+from .llm import Conversation, ReplayMiss
 
 
 def approved_examples(store: Store, sig: Signature, brief: str, limit: int = 3) -> list[str]:
@@ -111,7 +111,9 @@ def with_ensemble(store: Store, c: Contract, bundle: EvidenceBundle, sig: Signat
         import json as _json
         types = [parse_type(p.py_type) for p in sig.params]
         inputs, _ = exhaustive(types, fit_domain(types, Domain(-3, 3, 3), 3000), cap=3000)
-        with PyRunner(source_path, sig.function, types, timeout=1.0, return_type=parse_type(sig.returns)) as r:
+        from ..sources import snapshot_of
+        snapshot = snapshot_of(source_path, sig.function, boundary=store.repo)
+        with PyRunner(source_path, sig.function, types, timeout=1.0, return_type=parse_type(sig.returns), snapshot=snapshot) as r:
             current = {_json.dumps(o.args): o.out for o in r.run(inputs) if o.ok}
     dis = ensemble.disagreements(drafts, spec.spec_build_root(), current)
     qs = ensemble.to_questions(dis, drafts)
@@ -144,7 +146,8 @@ def draft_and_settle(store: Store, run_id: str, bundle: EvidenceBundle, sig: Sig
 
 
 def settle(store: Store, run_id: str, c: Contract, asker: Asker, log: EventLog,
-           rule_context: str | None = None, rule_replay: bool = False) -> tuple[Contract, bool]:
+           rule_context: str | None = None, rule_replay: bool = False,
+           conversation: Conversation | None = None) -> tuple[Contract, bool]:
     """Ask the open questions, then get approval. Returns (contract, approved)."""
     for q in list(c.open_questions):
         log("question_asked", id=q.id, question=q.question, args=q.args,
@@ -162,8 +165,10 @@ def settle(store: Store, run_id: str, c: Contract, asker: Asker, log: EventLog,
         elif rule_context is not None and declined_outputs(q, d.accepted):
             try:
                 clause = spec.propose_rule(new, q.question, q.args, d.accepted, rule_context,
-                                           store.root / "llm-cache", replay=rule_replay)
+                                           store.root / "llm-cache", replay=rule_replay, conversation=conversation, log=log)
             except ReplayMiss as e:
+                if conversation is not None:
+                    raise
                 log("rule_recording_missing", id=q.id, detail=str(e))
                 terminal.console.print("  [yellow]No recorded rule proposal for this answer. Saving the example.[/yellow]")
             if clause is not None:
@@ -178,8 +183,10 @@ def settle(store: Store, run_id: str, c: Contract, asker: Asker, log: EventLog,
             if not preview.problem:
                 trial, narrowed = narrow_inferred_examples(trial, clause.id, store.build)
             # Open questions are checked at drafting time. They can be resolved independently of this answer.
+            from ..pipeline import contract_with_decisions
+            checked = contract_with_decisions(trial, store.decisions(c.function))
             problems = [preview.problem] if preview.problem else spec.check_draft(
-                trial.model_copy(update={"open_questions": []}))
+                checked.model_copy(update={"open_questions": []}))
             log("rule_preview", id=q.id, clause=clause.id, **asdict(preview))
             if problems:
                 log("rule_rejected", id=q.id, problems=problems)
@@ -187,7 +194,7 @@ def settle(store: Store, run_id: str, c: Contract, asker: Asker, log: EventLog,
             elif asker.approve_rule(new, clause, preview, narrowed):
                 new, d = trial, rule_decision
                 if narrowed:
-                    log("inferred_examples_narrowed", id=q.id, examples=[asdict(ex) for ex in narrowed])
+                    log("draft_examples_revised", id=q.id, examples=[asdict(ex) for ex in narrowed])
                 if not a.rule_lean:
                     log("rule_generalized", decision=d.id, clause=clause.id)
                 terminal.console.print(f"  Saved rule: {clause.english}", style="green", markup=False)

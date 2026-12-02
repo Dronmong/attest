@@ -9,14 +9,9 @@ lean/.lake/
 **/.attest/tmp/
 **/.attest/reviews/
 **/.attest/replays/
+**/.attest/ci-summary.md
+**/.attest/certificates/
 **/.attest-mutants/
 evals/results/*/work/
 integrations/vscode/node_modules/
 integrations/vscode/out/
-
-# Local run data and archived model sessions
-**/.attest/
-**/recordings/
-*.log
-.env
-.env.*

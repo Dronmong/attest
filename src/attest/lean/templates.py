@@ -97,7 +97,7 @@ def refactor_file(domain: Contract, old: LeanModel, new: LeanModel, *, old_lemma
     bindings = sig.binders()
     quantifier = f"∀ {bindings}, " if bindings else ""
     helpers = [f"{ns}.{name}" for ns, model in ((old_ns, old), (new_ns, new))
-               for name in re.findall(r"^def (attest[A-Z][a-zA-Z]+) ", model.text, flags=re.M)]
+               for name in re.findall(r"^def (attest[A-Z][a-zA-Z]+|fn_\w+) ", model.text, flags=re.M)]
     unfold = ", ".join([f"{old_ns}.model", f"{new_ns}.model", "AttestRefactor.pre", *helpers,
                         *(f"AttestRefactor.{c.id}" for c in domain.pre)])
     models = []
@@ -234,9 +234,9 @@ def theorem_type(contract: Contract, clause: Clause, assumptions: list[Assumptio
     s = Sig.of(contract)
     q = "AttestTask." if qualify else ""
     hyps = "".join(f"{q}{a.id} → " for a in assumptions)
-    binders = " ".join(f"({n} : {t.lean()})" for n, t in zip(s.names, s.types))
+    quantified = f"∀ {s.binders()}, " if s.names else ""
     sat = "AttestTask.attestModelSat" if model is not None and model.uses_named_errors else "PyResult.sat"
-    return (f"{hyps}∀ {binders}, {q}pre {s.args()} = true → "
+    return (f"{hyps}{quantified}{q}pre {s.args()} = true → "
             f"{sat} ({q}model {s.args()}) ({q}{clause.id} {s.args()}) = true")
 
 

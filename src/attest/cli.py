@@ -221,6 +221,7 @@ def check_cmd(
     replay: bool = typer.Option(False, "--replay"),
     mutation: bool = typer.Option(False, "--mutation", help="Run mutation testing to look for missing requirements."),
     determinacy: bool = typer.Option(False, "--determinacy", help="Look for alternative accepted outputs when a unique result is intended."),
+    cases: Optional[Path] = typer.Option(None, help="JSON array of review inputs to check before generated cases."),
     int_range: int = typer.Option(6), max_len: int = typer.Option(4), random_n: int = typer.Option(2000),
     json_out: bool = typer.Option(False, "--json", help="Print the result as JSON on stdout (logs go to stderr)."),
 ):
@@ -236,8 +237,14 @@ def check_cmd(
     cfg = EvidenceConfig(domain=Domain(-int_range, int_range, max_len), random_cases=random_n,
                          check_determinacy=determinacy)
     try:
+        if cases is not None:
+            inputs = json.loads(cases.read_text(encoding="utf-8"))
+            if not isinstance(inputs, list):
+                raise ValueError("--cases must contain a JSON array of inputs")
+        else:
+            inputs = None
         out = check(store, path, fn, cfg=cfg, prove=prove, use_agent=agent, replay=replay, mutation=mutation,
-                    proof_inputs=ProofInputs.load(proofs))
+                    proof_inputs=ProofInputs.load(proofs), review_cases=inputs)
     except (OSError, ValueError) as error:
         raise typer.BadParameter(str(error)) from error
     if json_out:
@@ -250,6 +257,9 @@ def reproduce_cmd(
     target: str = typer.Argument(..., help="file.py::function"),
     args: str = typer.Option(..., help="Positional arguments as a JSON array, copied from a counterexample."),
     repo: Optional[Path] = typer.Option(None, help="Repository root holding .attest/ (default: auto)."),
+    pytest_path: Optional[Path] = typer.Option(None, "--pytest", help="Write a standalone regression test to this new file."),
+    module: Optional[str] = typer.Option(None, help="Python import path for the generated test."),
+    expect: Optional[str] = typer.Option(None, help="Maintainer-confirmed return value as JSON for test export."),
     json_out: bool = typer.Option(False, "--json", help="Print a structured result."),
 ):
     """Try one input against the approved contract while iterating on a fix."""
@@ -260,7 +270,17 @@ def reproduce_cmd(
         values = json.loads(args)
         if not isinstance(values, list):
             raise ValueError("expected a JSON array of positional arguments")
-        result = reproduce(Store(_repo_for(path, repo)), path, function, values)
+        store = Store(_repo_for(path, repo))
+        if pytest_path is not None:
+            from .regression import export_test
+            if module is None:
+                raise ValueError("--pytest requires the import path in --module")
+            result = export_test(store, path, function, values, module=module, destination=pytest_path,
+                                 expected_json=expect)
+        else:
+            if module is not None or expect is not None:
+                raise ValueError("--module and --expect apply only to --pytest exports")
+            result = reproduce(store, path, function, values)
     except (OSError, RuntimeError, ValueError) as e:
         raise typer.BadParameter(str(e)) from e
     if json_out:
@@ -282,6 +302,8 @@ def reproduce_cmd(
             status = "holds" if example["holds"] else "fails"
             terminal.console.print(f"  Example {status} · accepted outputs {example['accepted']!r} {example['note']}",
                                    markup=False)
+        if pytest_path is not None:
+            terminal.console.print(f"  Saved regression test to {result['pytest']}", markup=False)
     raise typer.Exit({"passed": 0, "violation": 1}.get(result["status"], 2))
 
 
@@ -366,36 +388,44 @@ def mcp():
 @app.command()
 def ci(repo: Path = typer.Option(Path("."), help="Repository root"),
        summary: Optional[Path] = typer.Option(None, help="Write a Markdown summary here (default: .attest/ci-summary.md)"),
+       policy_repo: Optional[Path] = typer.Option(None, help="Trusted checkout containing approved contracts and decisions."),
        refactor_base: Optional[str] = typer.Option(None, help="Require proven equivalence to this Git revision for changed approved functions."),
        require_proofs: bool = typer.Option(False, "--require-proofs", help="Require unconditional Lean proofs for every approved postcondition."),
        prove: bool = typer.Option(True), random_n: int = typer.Option(1000)):
     """Pull-request mode: re-check every function with an approved contract; fail on any violation."""
     import os
+    from .ci import evidence_summary, markdown_cell
     from .pytypes import parse_type, show_args
     from .workflow import check
     if require_proofs and not prove:
         raise typer.BadParameter("--require-proofs requires proof checking")
-    store = Store(repo)
+    if policy_repo is not None and not policy_repo.is_dir():
+        raise typer.BadParameter("expected an existing trusted policy checkout", param_hint="--policy-repo")
+    store = Store(repo, policy_repo=policy_repo)
     rows, failed = [], 0
     cfg = EvidenceConfig(random_cases=random_n)
     targets = store.approved_functions()
+    if not targets and not require_proofs:
+        rows.append("| — | ⚠️ no approved contracts | No functions were checked. |")
     if require_proofs and not targets:
         rows.append("| — | ❌ no approved contracts | Proof requirements need at least one approved target. |")
         failed += 1
     for fn, src in targets:
-        if not src or not (store.repo / src).exists():
-            rows.append(f"| `{fn}` | {'❌' if require_proofs else '⚠️'} source not found | — |")
-            failed += require_proofs
+        target = (store.repo / src).resolve() if src else None
+        if target is None or not target.is_relative_to(store.repo) or not target.is_file():
+            blocking = require_proofs or policy_repo is not None
+            rows.append(f"| `{markdown_cell(fn)}` | {'❌' if blocking else '⚠️'} source not found | — |")
+            failed += blocking
             continue
         try:
-            out = check(store, store.repo / src, fn, cfg=cfg, prove=prove)
-        except (OSError, ValueError) as error:
-            rows.append(f"| `{fn}` (`{src}`) | ❌ check error | {' '.join(str(error).splitlines())} |")
+            out = check(store, target, fn, cfg=cfg, prove=prove)
+        except (OSError, RuntimeError, SyntaxError, ValueError) as error:
+            rows.append(f"| `{markdown_cell(fn)}` (`{markdown_cell(src)}`) | ❌ check error | {markdown_cell(error)} |")
             failed += 1
             continue
         r = out.result
         icon = {"verified": "✅", "violation": "❌", "tested": "🧪", "open": "🧪"}.get(r.verdict, "⚠️")
-        detail = r.summary
+        detail = markdown_cell(r.summary)
         if r.verdict == "violation":
             failed += 1
             w = next((w for t in r.tests for w in t.witnesses), None)
@@ -403,7 +433,7 @@ def ci(repo: Path = typer.Option(Path("."), help="Repository root"),
             if w and c:
                 types = [parse_type(p.py_type) for p in c.signature.params]
                 got = f"raised {w.python_raised}" if w.python_raised else f"returned `{w.python_output}`"
-                detail = f"`{show_args(fn, w.args, types)}` {got}; required: {w.expected}"
+                detail = markdown_cell(f"`{show_args(fn, w.args, types)}` {got}. Required: {w.expected}")
             for d in r.decisions_checked:
                 if not d["ok"]:
                     detail += f"<br>contradicts saved decision {d['id']}"
@@ -411,7 +441,8 @@ def ci(repo: Path = typer.Option(Path("."), help="Repository root"),
             failed += 1
             icon = "❌"
             detail += "<br>Unconditional proofs and translation evidence are required."
-        rows.append(f"| `{fn}` (`{src}`) | {icon} {r.verdict} | {detail} |")
+        rows.append(f"| `{markdown_cell(fn)}` (`{markdown_cell(src)}`) | {icon} {r.verdict} | "
+                    f"{detail}<br>{evidence_summary(r)} |")
     md = "## Attest\n\n| Function | Result | Details |\n|---|---|---|\n" + "\n".join(rows) + "\n"
     if refactor_base:
         from .ci import check_refactors
@@ -491,7 +522,8 @@ def assumptions(repo: Path = typer.Option(Path("."), help="Repository root"),
 
 @app.command(name="eval")
 def eval_cmd(suite: Path = typer.Option(Path("evals/core"), help="Directory of evaluation tasks"),
-             variants: str = typer.Option("a,b,c", help="a=code-visible draft, b=sequential blind, c=parallel blind, d=cross-vendor, e=Codex draft"),
+             variants: str = typer.Option("a,b,c", help="a=fresh code-visible draft, b=sequential blind, c=parallel blind, "
+                                          "d=cross-vendor, e=Codex draft, f=one Claude conversation"),
              out: Optional[Path] = typer.Option(None, help="Results directory (default evals/results/<time>)"),
              replay: bool = typer.Option(False, "--replay", help="Use the recordings stored with each task"),
              coder: str = typer.Option("scripted", help="Use scripted revisions, sdk (Claude), or codex for coding."),

@@ -22,6 +22,7 @@ Supported (v0.2):
     to local dictionaries that cannot be aliased.
     Simple frozen dataclasses as named fields of Lean products.
     List comprehensions preserve short-circuit filters and propagate Python errors.
+    Stable sorted() on supported lists, with a Boolean reverse literal or an integer tuple field key.
     Python's recursion-depth limit is checked by CPython, not modeled in Lean.
 Anything else is rejected with its line number.
 """
@@ -145,12 +146,15 @@ class Ctx:
 class Translator:
     def __init__(self, fn: ast.FunctionDef, sig: Signature, functions: dict | None = None, counter: list | None = None,
                  name: str = "model", named_errors: bool = False, records: dict[str, PyType] | None = None,
-                 range_shadowed: bool = False):
+                 range_shadowed: bool = False, sorted_shadowed: bool = False,
+                 function_keys: dict[str, str] | None = None, function_key: str | None = None):
         self.fn = fn
         self.sig = sig
         self.helpers: list[str] = []
         self._counter = counter if counter is not None else [0]
         self.functions = functions or {}
+        self.function_keys = function_keys or {}
+        self.function_key = function_key or fn.name
         self.records = records or {}
         self.called: set[str] = set()
         self.name = name
@@ -165,11 +169,25 @@ class Translator:
         self.uses_dict_equal = False
         self.uses_range_comprehension = False
         self.range_shadowed = range_shadowed
+        self.sorted_shadowed = sorted_shadowed
         self.checked_container_writes: set[tuple[str, str]] = set()
 
     def fresh(self, base: str) -> str:
         self._counter[0] += 1
         return f"{base}_{self._counter[0]}"
+
+    def call_name(self, callee: ast.expr, ctx: Ctx) -> str:
+        if isinstance(callee, ast.Name):
+            return callee.id
+        if self.function_keys and isinstance(callee, ast.Attribute):
+            root = callee.value
+            while isinstance(root, ast.Attribute):
+                root = root.value
+            if isinstance(root, ast.Name) and root.id not in self.local_names and root.id not in ctx.env:
+                name = ast.unparse(callee)
+                if name in self.functions:
+                    return name
+        return ""
 
     # ------------------------------------------------------------------ types
 
@@ -204,12 +222,13 @@ class Translator:
             if key not in (INT, STR, BOOL) or value not in (INT, STR, BOOL):
                 raise _bad(e, "dictionary keys and values must be int, bool, or str")
             return PyType("dict", (key, value))
-        if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) and e.func.attr == "get":
+        call = self.call_name(e.func, ctx) if isinstance(e, ast.Call) else ""
+        if isinstance(e, ast.Call) and not call and isinstance(e.func, ast.Attribute) and e.func.attr == "get":
             t = self.type_of(e.func.value, ctx)
             if t.kind == "dict":
                 return t.args[1]
-        if isinstance(e, ast.Call) and isinstance(e.func, ast.Name):
-            n = e.func.id
+        if call:
+            n = call
             if n in self.records:
                 return self.records[n]
             if n in self.functions:
@@ -407,7 +426,8 @@ class Translator:
         return value
 
     def call(self, e: ast.Call, ctx: Ctx, binds: list[Binding]) -> str:
-        if isinstance(e.func, ast.Attribute) and e.func.attr == "get":
+        n = self.call_name(e.func, ctx)
+        if not n and isinstance(e.func, ast.Attribute) and e.func.attr == "get":
             t = self.type_of(e.func.value, ctx)
             if t.kind != "dict" or e.keywords or len(e.args) != 2:
                 raise _bad(e, "dictionary get needs a key and a typed default")
@@ -418,9 +438,11 @@ class Translator:
             k = self.val(key, ctx, binds)
             fallback = self.val(default, ctx, binds)
             return f"((({d}).find? (fun p => p.1 == {k})).map Prod.snd |>.getD {fallback})"
-        if not isinstance(e.func, ast.Name) or e.keywords:
+        if not n:
             raise _bad(e, f"call `{ast.unparse(e)}` is outside the supported subset")
-        n, args = e.func.id, e.args
+        args = e.args
+        if e.keywords and (n != "sorted" or n in self.functions or n in self.records):
+            raise _bad(e, f"call `{ast.unparse(e)}` is outside the supported subset")
         if n in self.local_names or n in ctx.env:
             raise _bad(e, f"calling a local variable `{n}` is not supported")
         if n in self.records:
@@ -434,11 +456,12 @@ class Translator:
                 raise _bad(e, f"call to `{n}` needs all {len(signature.params)} positional arguments")
             vals = [self.val(a, ctx, binds) for a in args]
             v = self.fresh("call")
-            recursive = n == self.fn.name
-            callee = self.recursive_name if recursive else f"fn_{n}"
+            key = self.function_keys.get(n, n)
+            recursive = key == self.function_key
+            callee = self.recursive_name if recursive else f"fn_{key}"
             assert callee is not None
             binds.append(Binding(v, " ".join([callee, *vals]), recursive=recursive))
-            self.called.add(n)
+            self.called.add(key)
             return v
         if n == "len" and len(args) == 1:
             t = self.type_of(args[0], ctx)
@@ -453,18 +476,45 @@ class Translator:
             return f"({n} {self.val(args[0], ctx, binds)} {self.val(args[1], ctx, binds)})"
         if n == "sum" and len(args) == 1 and self.type_of(args[0], ctx) == PyType("list", (INT,)):
             return f"(({self.val(args[0], ctx, binds)}).sum)"
-        if n == "sorted" and len(args) == 1:
-            t = self.type_of(args[0], ctx)
-            if t == PyType("list", (INT,)):
-                return f"(({self.val(args[0], ctx, binds)}).mergeSort (fun a b => decide (a ≤ b)))"
-            if t == PyType("list", (PyType("tuple", (INT, INT)),)):
-                return f"(({self.val(args[0], ctx, binds)}).mergeSort py_le_pair)"
-            raise _bad(e, f"sorted() of {t} is not supported yet")
+        if n == "sorted":
+            return self.sorted_call(e, ctx, binds)
         if n == "list" and len(args) == 1:
             return self.iterable(args[0], ctx, binds)[0]
         if n == "reversed":
             raise _bad(e, "reversed() is not supported yet")
         raise _bad(e, f"call to `{n}` is outside the supported subset (only len, abs, min, max, sum, sorted)")
+
+    def sorted_call(self, e: ast.Call, ctx: Ctx, binds: list[Binding]) -> str:
+        if self.sorted_shadowed:
+            raise _bad(e, "shadowed sorted() is outside the supported subset")
+        names = [keyword.arg for keyword in e.keywords]
+        if len(e.args) != 1 or set(names) - {"key", "reverse"} or len(names) != len(set(names)):
+            raise _bad(e, "sorted() needs one list and optional key and reverse keywords")
+        keywords = {kw.arg: kw.value for kw in e.keywords}
+        reverse = keywords.get("reverse", ast.Constant(False))
+        if not isinstance(reverse, ast.Constant) or type(reverse.value) is not bool:
+            raise _bad(e, "sorted() reverse must be a Boolean literal")
+        left, right = ("b", "a") if reverse.value else ("a", "b")
+        t = self.type_of(e.args[0], ctx)
+        key = keywords.get("key", ast.Constant(None))
+        if isinstance(key, ast.Constant) and key.value is None:
+            if t == PyType("list", (INT,)):
+                compare = f"(fun a b => decide ({left} ≤ {right}))"
+            elif t == PyType("list", (PyType("tuple", (INT, INT)),)):
+                compare = "(fun a b => py_le_pair b a)" if reverse.value else "py_le_pair"
+            else:
+                raise _bad(e, f"sorted() of {t} is not supported yet")
+        else:
+            index = _sort_key_index(key)
+            if t.kind != "list" or t.args[0].kind != "tuple" or index is None:
+                raise _bad(e, "sorted() key must select a literal field of a tuple")
+            fields = t.args[0].args
+            if index >= len(fields) or fields[index] != INT:
+                raise _bad(e, "sorted() key must select an in-bounds integer tuple field")
+            path = ".2" * index + (".1" if index < len(fields) - 1 else "")
+            # Compare descending directly to preserve the order of equal-key items.
+            compare = f"(fun a b => decide ({left}{path} ≤ {right}{path}))"
+        return f"(({self.val(e.args[0], ctx, binds)}).mergeSort {compare})"
 
     def prop(self, e: ast.expr, ctx: Ctx, binds: list[Binding]) -> str:
         """Lean proposition (decidable) for a boolean expression, for use in `if`."""
@@ -1028,6 +1078,8 @@ class Translator:
             raise _bad(s, "range() loops bind a single variable")
         var = s.target.id if isinstance(s.target, ast.Name) else ""
         if is_range:
+            if self.range_shadowed or "range" in ctx.env:
+                raise _bad(it, "a shadowed range() is outside the loop subset")
             a = it.args
             if not 1 <= len(a) <= 3 or it.keywords:
                 raise _bad(s, "range() takes 1 to 3 arguments")
@@ -1144,9 +1196,23 @@ class Translator:
         return "\n\n".join(helpers + [main]) + "\n"
 
 
+def _sort_key_index(expr: ast.expr) -> int | None:
+    match expr:
+        case ast.Lambda(args=ast.arguments(posonlyargs=[], args=[ast.arg(arg=name)], vararg=None, kwonlyargs=[],
+                                          kwarg=None, defaults=[]),
+                        body=ast.Subscript(value=ast.Name(id=base), slice=ast.Constant(value=index))):
+            if name == base and type(index) is int and index >= 0:
+                return index
+    return None
+
+
 def check_subset(fn: ast.FunctionDef) -> None:
-    for n in ast.walk(fn):
-        if isinstance(n, (ast.Lambda, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+    nodes = list(ast.walk(fn))
+    sort_keys = {kw.value for node in nodes if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                 and node.func.id == "sorted" for kw in node.keywords
+                 if kw.arg == "key" and _sort_key_index(kw.value) is not None}
+    for n in nodes:
+        if isinstance(n, (ast.Lambda, ast.SetComp, ast.DictComp, ast.GeneratorExp)) and n not in sort_keys:
             raise _bad(n, "lambdas, set/dict comprehensions and generators are not supported yet")
         if isinstance(n, (ast.Global, ast.Nonlocal, ast.Try, ast.With, ast.Yield, ast.Await, ast.FunctionDef,
                           ast.ClassDef, ast.Import, ast.ImportFrom, ast.Delete)) and n is not fn:
@@ -1157,20 +1223,34 @@ def check_subset(fn: ast.FunctionDef) -> None:
 
 
 def translate_source(source: str, function: str, sig: Signature) -> str:
+    text, _ = translate_with_components(source, function, sig)
+    return text
+
+
+def translate_with_components(source: str, function: str, sig: Signature) -> tuple[str, dict[str, str]]:
+    """Return the complete model and its per-function definitions in dependency order."""
+    text, parts = translate_snapshot_with_components(Snapshot(path="", source=source, function=function), sig)
+    return text, {key: part[2] for key, part in parts.items()}
+
+
+def translate_snapshot_with_components(snap: Snapshot, sig: Signature) -> tuple[str, dict[str, tuple[str, str, str]]]:
+    """Return the model and a mapping from Lean function keys to source path, Python name, and definition."""
     try:
-        return _translate_source(source, function, sig, named_errors=False)
+        return _translate_source(snap, sig, named_errors=False)
     except _NeedsNamedErrors:
-        return _translate_source(source, function, sig, named_errors=True)
+        return _translate_source(snap, sig, named_errors=True)
 
 
-def _translate_source(source: str, function: str, sig: Signature, *, named_errors: bool) -> str:
+def _translate_source(snap: Snapshot, sig: Signature, *, named_errors: bool) -> tuple[str, dict[str, tuple[str, str, str]]]:
     """Translate `function` and every module-level function it calls (callees first)."""
     from ..pysource import signature_of
+    source, function = snap.source, snap.function
     tree = ast.parse(source)
     symbols = symtable(source, "<attest source>", "exec")
-    module_range = "range" in symbols.get_identifiers() or any(
-        isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
-        for node in ast.walk(tree))
+    star_import = any(isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names)
+                      for node in ast.walk(tree))
+    module_range = "range" in symbols.get_identifiers() or star_import
+    module_sorted = "sorted" in symbols.get_identifiers() or star_import
     local_range = {(child.get_name(), child.get_lineno()) for child in symbols.get_children()
                    if "range" in child.get_identifiers() and child.lookup("range").is_local()}
     records = record_types(tree)
@@ -1187,14 +1267,34 @@ def _translate_source(source: str, function: str, sig: Signature, *, named_error
     if function not in defs:
         raise Unsupported(f"no top-level function `{function}`")
     functions: dict = {}
-    for name, node in defs.items():
-        try:
-            functions[name] = (node, sig if name == function else signature_of(source, name))
-        except Exception:
-            continue  # functions without full annotations cannot be called from translated code
+    paths = {}
+    bindings = {}
+    from .modules import is_package_marker, project_bindings
+
+    if snap.entry and not all(is_package_marker(path, text) for path, text in snap.modules.items()):
+        project, bindings = project_bindings(snap, sig, Unsupported)
+        functions = {key: (part.node, part.signature) for key, part in project.items()}
+        paths = {key: part.path for key, part in project.items()}
+        if function not in functions:
+            raise Unsupported(f"no supported signature for `{function}`")
+    else:
+        # An unresolved import cannot supply the meaning of a modeled built-in call.
+        builtins_used = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        modeled_builtins = {"len", "abs", "min", "max", "sum", "list", "sorted", "range"} & builtins_used
+        for node in tree.body:
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+                (a.asname or a.name.split(".")[0]) in modeled_builtins or (a.name == "*" and modeled_builtins)
+                for a in node.names
+            ):
+                raise _bad(node, "an unresolved import may shadow a modeled Python built-in")
+        for name, node in defs.items():
+            try:
+                functions[name] = (node, sig if name == function else signature_of(source, name))
+            except Exception:
+                continue  # functions without full annotations cannot be called from translated code
+        paths = dict.fromkeys(functions, snap.entry)
     counter = [0]
-    done: dict[str, str] = {}
-    order: list[str] = []
+    done: dict[str, tuple[str, str, str]] = {}
     uses_stepped_slice = False
     uses_dict_insert = False
     uses_dict_equal = False
@@ -1210,9 +1310,17 @@ def _translate_source(source: str, function: str, sig: Signature, *, named_error
         if fn.decorator_list:
             raise _bad(fn, "decorators are not supported")
         check_subset(fn)
-        tr = Translator(fn, fsig, functions, counter, name="model" if name == function else f"fn_{name}",
+        path = paths.get(name, "")
+        keys = bindings.get(path)
+        visible = {local: functions[key] for local, key in keys.items() if key in functions} if keys is not None else functions
+        active_range = module_range or (fn.name, fn.lineno) in local_range
+        if keys is not None:
+            active_range = any(isinstance(node, ast.Name) and node.id == "range" and isinstance(node.ctx, ast.Store)
+                               for node in ast.walk(fn))
+        tr = Translator(fn, fsig, visible, counter, name="model" if name == function else f"fn_{name}",
                         named_errors=named_errors, records=records,
-                        range_shadowed=module_range or (fn.name, fn.lineno) in local_range)
+                        range_shadowed=active_range, sorted_shadowed=module_sorted if keys is None else False,
+                        function_keys=keys, function_key=name)
         text = tr.translate()
         uses_stepped_slice |= tr.uses_stepped_slice
         uses_dict_insert |= tr.uses_dict_insert
@@ -1220,8 +1328,7 @@ def _translate_source(source: str, function: str, sig: Signature, *, named_error
         uses_range_comprehension |= tr.uses_range_comprehension
         for callee in sorted(tr.called - {name}):
             visit(callee, stack + (name,))
-        done[name] = text
-        order.append(name)
+        done[name] = (path, fn.name, text)
 
     visit(function, ())
     helpers = [NAMED_ERRORS_HEADER + NAMED_ERRORS] if named_errors else []
@@ -1233,10 +1340,10 @@ def _translate_source(source: str, function: str, sig: Signature, *, named_error
         helpers.append(DICT_EQUAL)
     if uses_range_comprehension:
         helpers.append(RANGE_COMPREHENSION)
-    return "\n\n".join(helpers + [done[n] for n in order])
+    return "\n\n".join([*helpers, *(text for _, _, text in done.values())]), done
 
 
 def translate_snapshot(snap: Snapshot, sig: Signature) -> LeanModel:
-    text = translate_source(snap.source, snap.function, sig)
+    text, _ = translate_snapshot_with_components(snap, sig)
     return LeanModel(function=snap.function, text=text, provenance="py2lean", translator_version=VERSION,
                      source_revision=snap.revision).finalize()

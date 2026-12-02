@@ -5,11 +5,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import perf_counter
 from typing import Any
 
 from ..lean.oracle import Oracle, OracleVerdict
-from ..pytypes import STRING_ALPHABET, Domain, PyType, exhaustive, fit_domain, parse_type, random_cases, shrink_candidates, show
-from ..records import Contract, LeanModel, TestRun, TranslationCheck, Witness
+from ..pytypes import STRING_ALPHABET, Domain, PyType, exhaustive, fit_domain, parse_type, random_cases, shrink_candidates, show, to_python
+from ..records import Contract, LeanModel, Snapshot, TestRun, TranslationCheck, Witness
 from .pyrunner import PyOutcome, PyRunner
 
 
@@ -38,15 +39,20 @@ class CaseResult:
 
 class Evidence:
     def __init__(self, contract: Contract, source_path: Path, model: LeanModel | None, build_root: Path,
-                 cfg: EvidenceConfig | None = None, oracle_runner=None):
+                 cfg: EvidenceConfig | None = None, oracle_runner=None, *, snapshot: Snapshot | None = None):
         self.contract = contract
         self.cfg = cfg or EvidenceConfig()
         self.types: list[PyType] = [parse_type(p.py_type) for p in contract.signature.params]
         self.return_type = parse_type(contract.signature.returns)
         self.source_path = source_path
+        self.snapshot = snapshot
         self.model = model
         self.oracle = Oracle(contract, model, build_root, runner=oracle_runner)
         self.cache: dict[str, CaseResult] = {}
+        self.python_seconds = 0.0
+        self.python_runs = 0
+        self.first_witness_seconds: float | None = None
+        self._run_started: float | None = None
 
     # -------------------------------------------------------------------- running
 
@@ -70,9 +76,12 @@ class Evidence:
                     self.cache[_key(a)] = CaseResult(PyOutcome(a, message=v.error or "not run: outside the domain"), v)
             todo = inside
         if todo:
+            started = perf_counter()
             with PyRunner(self.source_path, self.contract.function, self.types, timeout=self.cfg.timeout,
-                          return_type=self.return_type) as r:
+                          return_type=self.return_type, snapshot=self.snapshot) as r:
                 outs = r.run(todo)
+            self.python_seconds += perf_counter() - started
+            self.python_runs += 1
             verdicts = self.oracle.evaluate([(o.args, o.out if o.ok else None, not o.timeout) for o in outs])
             for o, v in zip(outs, verdicts):
                 if o.ok and v.in_domain and not v.error and len(v.clauses) != len(self.contract.post):
@@ -161,6 +170,10 @@ class Evidence:
                 tr.passed += 1
         # Smallest witnesses first, shrunk (named examples are reported exactly as written).
         failing.sort(key=lambda p: len(_key(p[0].py.args)))
+        if self.first_witness_seconds is None and self._run_started is not None and any(
+            not case.verdict.error and case.verdict.in_domain for case, _ in failing
+        ):
+            self.first_witness_seconds = perf_counter() - self._run_started
         seen: set[str] = set()
         for cr, acc in failing[: self.cfg.max_witnesses * 4]:
             if acc is None and level != "L1":
@@ -173,13 +186,23 @@ class Evidence:
                 break
         return tr
 
-    def run(self, extra_examples: list[tuple[list[Any], list[Any]]] = ()) -> list[TestRun]:
+    def run(self, extra_examples: list[tuple[list[Any], list[Any]]] = (), *,
+            review_cases: list[list[Any]] | None = None) -> list[TestRun]:
+        self._run_started = perf_counter()
         runs: list[TestRun] = []
         named = [(e.args, e.accepted) for e in self.contract.examples if not e.out_of_domain] + list(extra_examples)
         if named:
             res = self.evaluate([a for a, _ in named])
             runs.append(self._summarise("L1", "named examples", f"{len(named)} confirmed examples", res,
                                         [acc for _, acc in named]))
+        if review_cases:
+            for args in review_cases:
+                if not isinstance(args, list) or len(args) != len(self.types):
+                    raise ValueError(f"each review input needs {len(self.types)} positional arguments")
+                for kind, arg in zip(self.types, args, strict=True):
+                    to_python(kind, arg)
+            res = self.evaluate(review_cases)
+            runs.append(self._summarise("L1", "review inputs", f"{len(res)} reviewer-supplied inputs checked against the contract", res))
         rc = random_cases(self.types, self.cfg.random_cases, self.cfg.seed, self.cfg.max_abs)
         res = self.evaluate(rc)
         scope = f"{len(rc)} generated inputs, ints up to ±{min(self.cfg.max_abs, 10**6):,} plus edge values"

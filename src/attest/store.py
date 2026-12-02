@@ -26,9 +26,9 @@ def _atomic_write(path: Path, text: str) -> None:
 
 
 class Store:
-    def __init__(self, repo: Path):
+    def __init__(self, repo: Path, *, policy_repo: Path | None = None):
         self.repo = Path(repo).resolve()
-        self.root = self.repo / ".attest"
+        self.root = (policy_repo.resolve() if policy_repo is not None else self.repo) / ".attest"
         self.root.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------ dirs
@@ -97,12 +97,16 @@ class Store:
                 _atomic_write(pointer, json.dumps(ptr))
         return p
 
-    def approved_contract(self, function: str) -> Contract | None:
+    def approved_contract(self, function: str, *, source: Path | None = None) -> Contract | None:
         d = self.root / "contracts" / function
         ptr = d / "approved.json"
         if not ptr.exists():
             return None
-        rev = json.loads(ptr.read_text(encoding="utf-8"))["revision"]
+        approval = json.loads(ptr.read_text(encoding="utf-8"))
+        location = approval.get("source")
+        if source is not None and (not location or (self.repo / location).resolve() != source.resolve()):
+            return None
+        rev = approval["revision"]
         c = Contract.model_validate_json((d / f"{rev}.json").read_text(encoding="utf-8"))
         return c
 

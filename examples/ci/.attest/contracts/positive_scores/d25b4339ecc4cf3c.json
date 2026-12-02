@@ -1,0 +1,28 @@
+{
+  "function": "positive_scores",
+  "signature": {
+    "function": "positive_scores",
+    "params": [
+      {
+        "name": "scores",
+        "py_type": "list[int]"
+      }
+    ],
+    "returns": "list[int]"
+  },
+  "pre": [],
+  "post": [
+    {
+      "id": "c1",
+      "english": "Keep the positive scores in order.",
+      "lean": "result == scores.filter (fun x => decide (0 < x))",
+      "source": "user",
+      "source_detail": ""
+    }
+  ],
+  "examples": [],
+  "assumptions": [],
+  "open_questions": [],
+  "drafted_by": "example:hand-written",
+  "revision": "d25b4339ecc4cf3c"
+}

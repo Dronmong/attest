@@ -22,7 +22,7 @@ from ..records import Contract, LeanModel, Result, Snapshot
 
 
 REPLAY_FILES = ("manifest.json", "contract.json", "model.json", "source.py", "proofs.json", "assumptions.json",
-                "cases.jsonl")
+                "cases.jsonl", "modules.json")
 ARCHIVE_FILES = (*REPLAY_FILES, "lean-toolchain", "README.md")
 
 
@@ -33,6 +33,9 @@ def write_certificate(dest: Path, result: Result, contract: Contract, model: Lea
         shutil.rmtree(dest)
     (dest / "proofs").mkdir(parents=True)
     (dest / "source.py").write_text(snapshot.source, encoding="utf-8")
+    if snapshot.entry:
+        (dest / "modules.json").write_text(json.dumps({"entry": snapshot.entry, "modules": snapshot.modules}, indent=2),
+                                           encoding="utf-8")
     (dest / "contract.json").write_text(contract.model_dump_json(indent=2), encoding="utf-8")
     if model:
         (dest / "model.json").write_text(model.model_dump_json(indent=2), encoding="utf-8")
@@ -146,8 +149,10 @@ def _replay_directory(cert: Path, build_root: Path, registry_root: Path | None, 
     elif man["model_revision"] or man["proved"]:
         fail("the certificate is missing the Lean model")
     src = (cert / "source.py").read_text(encoding="utf-8")
-    snap = Snapshot(path="source.py", function=contract.function, source=src).finalize()
-    if snap.revision != man["source_revision"]:
+    bundle = json.loads((cert / "modules.json").read_text(encoding="utf-8")) if (cert / "modules.json").is_file() else {}
+    snap = Snapshot(path="source.py", function=contract.function, source=src,
+                    entry=bundle.get("entry", ""), modules=bundle.get("modules", {})).finalize()
+    if snap.revision != man["source_revision"] or (model is not None and model.source_revision != snap.revision):
         fail("source hash does not match the manifest")
     else:
         rep.lines.append(f"✓ source revision {snap.revision}")
@@ -222,7 +227,7 @@ def _replay_directory(cert: Path, build_root: Path, registry_root: Path | None, 
     # Re-run the Python side.
     cases = [json.loads(l) for l in (cert / "cases.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
     if cases:
-        ev = Evidence(contract, cert / "source.py", model, build_root / "replay", EvidenceConfig())
+        ev = Evidence(contract, cert / "source.py", model, build_root / "replay", EvidenceConfig(), snapshot=snap)
         res = ev.evaluate(cases)
         bad = [r for r in res if ev.failure_of(r)]
         if bad:

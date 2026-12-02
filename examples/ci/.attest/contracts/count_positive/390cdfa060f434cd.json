@@ -1,0 +1,28 @@
+{
+  "function": "count_positive",
+  "signature": {
+    "function": "count_positive",
+    "params": [
+      {
+        "name": "scores",
+        "py_type": "list[int]"
+      }
+    ],
+    "returns": "int"
+  },
+  "pre": [],
+  "post": [
+    {
+      "id": "c1",
+      "english": "Count the positive scores.",
+      "lean": "result == ((scores.filter (fun x => decide (0 < x))).length : Int)",
+      "source": "user",
+      "source_detail": ""
+    }
+  ],
+  "examples": [],
+  "assumptions": [],
+  "open_questions": [],
+  "drafted_by": "example:hand-written",
+  "revision": "390cdfa060f434cd"
+}

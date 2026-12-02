@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Callable
 
 from .evidence.engine import Evidence, EvidenceConfig
 from .evidence.signals import behavior_gap, determinacy
-from .lean import prover
+from .lean import composition, prover
 from .lean.loop_proofs import plan_for
 from .lean.proof_inputs import ProofInputs
 from .lean.templates import Assumption, ProofAttempt
@@ -61,7 +62,9 @@ def verify(snapshot_path: Path, snapshot: Snapshot, contract: Contract, model: L
            approved: bool, build_root: Path, cfg: EvidenceConfig | None = None, prove: bool = True,
            proof_agent: ProofAgent | None = None, assumptions: list[Assumption] = (),
            log: Callable[..., None] | None = None, mutation: bool = False,
-           proof_inputs: ProofInputs | None = None) -> VerifyOutcome:
+           proof_inputs: ProofInputs | None = None, approved_helpers: dict[tuple[str, str], Contract] | None = None,
+           review_cases: list[list[Any]] | None = None,
+           ) -> VerifyOutcome:
     if proof_inputs is not None and not prove:
         raise ValueError("supplied proofs require proof checking")
     supplied = proof_inputs.attempts(contract) if proof_inputs is not None else {}
@@ -69,15 +72,18 @@ def verify(snapshot_path: Path, snapshot: Snapshot, contract: Contract, model: L
     res = Result(function=contract.function, contract_revision=contract.revision, contract_approved=approved,
                  source_revision=snapshot.revision, model_revision=model.revision if model else "",
                  model_provenance=model.provenance if model else "")
-    ev = Evidence(contract, snapshot_path, model, build_root, cfg)
+    ev = Evidence(contract, snapshot_path, model, build_root, cfg, snapshot=snapshot)
     log("checks_started", source=snapshot.revision, contract=contract.revision)
-    res.tests = ev.run()
+    checks_started = perf_counter()
+    res.tests = ev.run(review_cases=review_cases)
     res.translation = ev.translation_check()
     gap, clauses = behavior_gap(ev)
     res.signals.update(behavior_gap=gap, clauses=clauses)
     if ev.cfg.check_determinacy:
         res.signals["determinacy"] = determinacy(ev)
     violation = any(t.failed for t in res.tests)
+    res.timing.update(checks_seconds=perf_counter() - checks_started,
+                      first_witness_seconds=ev.first_witness_seconds)
     log("checks_done", failed=sum(t.failed for t in res.tests), cases=sum(t.cases for t in res.tests))
     if mutation and not violation:
         from .evidence.mutation import run_mutation
@@ -86,11 +92,14 @@ def verify(snapshot_path: Path, snapshot: Snapshot, contract: Contract, model: L
         log("mutation_done", score=mr.as_dict()["score"], survived=len(mr.survivors))
 
     attempts: dict[str, ProofAttempt] = {}
+    proofs_started = perf_counter()
     translation_ok = (res.translation is not None and res.translation.cases > 0
                       and res.translation.agreed == res.translation.cases)
     if model is not None and prove:
         failing_clauses = {c for t in res.tests for w in t.witnesses for c in w.failed_clauses}
-        loop = plan_for(snapshot, model, contract) if any(c.id not in supplied for c in contract.post) else None
+        auto = any(c.id not in supplied and c.id not in failing_clauses for c in contract.post)
+        loop = plan_for(snapshot, model, contract) if auto else None
+        helpers = composition.plan(snapshot, model, contract, approved_helpers) if auto else None
         for clause in contract.post:
             if clause.id in failing_clauses:
                 res.proofs.append(ProofResult(clause_id=clause.id, status="refuted",
@@ -101,7 +110,15 @@ def verify(snapshot_path: Path, snapshot: Snapshot, contract: Contract, model: L
             if attempt is not None:
                 pr = _check_attempt(contract, model, attempt, build_root, "supplied tactics")
             else:
-                if loop is not None:
+                if helpers:
+                    attempt = helpers.attempt(contract, clause.id)
+                    pr = _check_attempt(contract, model, attempt, build_root, "with checked helper contracts", timeout=20)
+                    if pr.status == "proved":
+                        pr.checked_helpers = helpers.checked_helpers
+                    else:
+                        log("composition_open", clause=clause.id, detail=pr.detail)
+                        attempt = None
+                if attempt is None and loop is not None:
                     attempt = loop.attempt(contract, clause.id)
                     pr = _check_attempt(contract, model, attempt, build_root, "automatic loop induction", timeout=20)
                     if pr.status != "proved":
@@ -128,6 +145,10 @@ def verify(snapshot_path: Path, snapshot: Snapshot, contract: Contract, model: L
     elif supplied:
         res.proofs.extend(ProofResult(clause_id=clause, status="skipped", method="supplied tactics",
                                      detail="A Lean model is required to check this proof.") for clause in supplied)
+
+    res.timing.update(proof_seconds=perf_counter() - proofs_started if model is not None and prove else 0,
+                      python_seconds=ev.python_seconds, python_runs=ev.python_runs,
+                      oracle_seconds=ev.oracle.process_seconds, oracle_runs=ev.oracle.process_calls)
 
     proved = {p.clause_id for p in res.proofs if p.status in ("proved", "proved-assuming")}
     if violation:

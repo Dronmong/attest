@@ -66,6 +66,10 @@ def result(r: Result, c: Contract) -> None:
         assume = f"; assuming {', '.join(p.assumptions)}" if p.assumptions else ""
         console.print(f"  [{style}]{mark}[/{style}] L4 Proof {p.clause_id:<9} [{style}]{p.status}[/{style}]"
                       f"  [dim]{p.method}{axioms}{assume}[/dim]")
+        if p.checked_helpers:
+            checked = ", ".join(f"{h.source + '::' if h.source else ''}{h.function}.{h.clause_id} ({h.contract_revision})"
+                                for h in p.checked_helpers)
+            console.print(f"      Checked helper clauses {checked}", style="dim", markup=False)
         if p.status in ("open", "rejected") and p.detail:
             console.print(f"      [dim]{p.detail.splitlines()[0][:160]}[/dim]")
     m = r.signals.get("mutation")

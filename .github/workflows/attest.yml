@@ -1,0 +1,49 @@
+name: Attest proof checks
+on:
+  pull_request:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Check approved contracts
+    # This repository smoke check builds Attest itself, so only trusted branches run it.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      ATTEST_SANDBOX: docker
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: false
+      - name: Install pinned Lean and Attest
+        run: |
+          lean_version=$(cat lean/lean-toolchain)
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain "$lean_version"
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          docker pull ubuntu:24.04
+          uv tool install --python 3.12 --managed-python .
+      - name: Build Lean library
+        run: attest setup
+      - name: Test Linux isolation
+        run: uv run --python 3.12 --managed-python pytest -q tests/test_linux_sandbox.py
+      - name: Verify approved Python functions with Lean
+        run: |
+          mkdir -p "$RUNNER_TEMP/attest-candidate"
+          cp examples/ci/*.py "$RUNNER_TEMP/attest-candidate/"
+          attest ci --repo "$RUNNER_TEMP/attest-candidate" --policy-repo examples/ci --require-proofs
+      - name: Fail closed when the isolation image is unavailable
+        env:
+          ATTEST_SANDBOX_IMAGE: attest-missing-image:ci
+        run: |
+          if attest ci --repo "$RUNNER_TEMP/attest-candidate" --policy-repo examples/ci --require-proofs >"$RUNNER_TEMP/isolation-error" 2>&1; then
+            echo 'Verification unexpectedly passed without an available sandbox image.' >&2
+            exit 1
+          fi
+          grep -F 'Docker isolation needs a local attest-missing-image:ci image' "$RUNNER_TEMP/isolation-error"

@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -21,13 +22,16 @@ from pathlib import Path
 from typing import Any
 
 from .. import sandbox
+from ..records import Snapshot
 
 WORKER = r'''
 import dataclasses, importlib.util, json, sys, threading, _thread
+from pathlib import Path
 sys.setrecursionlimit(10000)
 if hasattr(sys, 'set_int_max_str_digits'): sys.set_int_max_str_digits(0)
 path, fn, types, per_case = sys.argv[1], sys.argv[2], json.loads(sys.argv[3]), float(sys.argv[4])
 return_type = json.loads(sys.argv[5])
+entry = sys.argv[6]
 
 def conv(t, v):
     k = t["kind"]
@@ -61,8 +65,6 @@ def back(v, t=None):
         return [back(x, child) for x in v]
     return v
 
-spec = importlib.util.spec_from_file_location("attest_target", path)
-mod = importlib.util.module_from_spec(spec)
 record_classes = {}
 
 def check_record_types(t):
@@ -76,6 +78,16 @@ def check_record_types(t):
         check_record_types(child)
 
 try:
+    if entry:
+        sys.path.insert(0, str(Path("project").resolve()))
+        name = ".".join(Path(entry).with_suffix("").parts)
+        parent, _, _ = name.rpartition(".")
+        if parent:
+            importlib.import_module(parent)
+    else:
+        name = "attest_target"
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
     spec.loader.exec_module(mod)
     f = getattr(mod, fn)
@@ -135,25 +147,37 @@ class PyOutcome:
 
 class PyRunner:
     def __init__(self, source_path: Path, function: str, types: list, timeout: float = 2.0, workdir: Path | None = None,
-                 *, return_type=None):
+                 *, return_type=None, snapshot: Snapshot | None = None):
         self.path = Path(source_path).resolve()
         self.function = function
         self.types = types
         self.timeout = timeout
         self.return_type = return_type
         self.sandboxed = sandbox.enabled() and sandbox.prepare()
-        src = self.path.read_bytes()
+        src = snapshot.source.encode("utf-8") if snapshot is not None else self.path.read_bytes()
         key = hashlib.sha256(src + function.encode()).hexdigest()[:16]
         root = sandbox.work_root() / "py" if self.sandboxed else Path(workdir or (Path.cwd() / ".attest" / "build" / "py"))
-        self.dir = root / key
-        self.dir.mkdir(parents=True, exist_ok=True)
+        root.mkdir(parents=True, exist_ok=True)
+        # Windows tempfile directories are owner-only. Inherit the sandbox work root's ACL instead.
+        self.dir = root / f"{key}-{secrets.token_hex(8)}"
+        self.dir.mkdir()
+        self.entry = snapshot.entry if snapshot is not None else ""
         self.target = self.dir / "target_module.py"
+        if self.entry:
+            project = self.dir / "project"
+            for name, source in snapshot.modules.items():
+                path = project / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source, encoding="utf-8", newline="\n")
+            self.target = project / self.entry
+            self.target.parent.mkdir(parents=True, exist_ok=True)
         self.target.write_bytes(src)
         (self.dir / "worker.py").write_text(WORKER, encoding="utf-8")
 
     def _exec(self, stdin: str, timeout: float) -> tuple[int, str, str, bool]:
-        args = ["worker.py", "target_module.py", self.function, json.dumps([_type_json(t) for t in self.types]),
-                str(self.timeout), json.dumps(_type_json(self.return_type) if self.return_type else None)]
+        args = ["worker.py", str(self.target.relative_to(self.dir)), self.function,
+                json.dumps([_type_json(t) for t in self.types]), str(self.timeout),
+                json.dumps(_type_json(self.return_type) if self.return_type else None), self.entry]
         if self.sandboxed:
             code, out, err, to, _ = sandbox.run([str(sandbox.python_exe()), "-I", *args], self.dir,
                                                 {"PYTHONHASHSEED": "0", "PYTHONIOENCODING": "utf-8"}, timeout, stdin)
@@ -196,7 +220,7 @@ class PyRunner:
         return results
 
     def close(self) -> None:
-        pass
+        shutil.rmtree(self.dir)
 
     def __enter__(self):
         return self

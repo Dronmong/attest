@@ -121,6 +121,8 @@ def _auto_runner(path: Path, runner):
     if runner is not None:
         return runner
     from .. import sandbox
+    if sandbox.mode() == "docker":
+        return sandbox.lean_runner
     if sandbox.enabled() and sandbox.prepare():
         try:
             Path(path).resolve().relative_to(sandbox.work_root().resolve())

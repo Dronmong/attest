@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+
+import anyio
 
 from attest.agents import session, spec
 from attest.agents.spec import check_questions
 from attest.evidence.rules import narrow_inferred_examples, preview_rule
 from attest.pysource import signature_of
 from attest.questions import Answer, ApprovalChoice, Asker
-from attest.records import Candidate, Clause, Contract, Example, OpenQuestion
+from attest.records import Candidate, Clause, Contract, Decision, Example, OpenQuestion
 from attest.store import Store
 
 SIG = signature_of("def round_div(num: int, den: int) -> int:\n    ...\n", "round_div")
@@ -112,6 +115,80 @@ def test_rule_can_narrow_inferred_readings_and_preserves_evidence(tmp_path):
                   Example(args=[-4, 2], accepted=[0, 1]),
                   Example(args=[-4, 2], accepted=[0])]
     updated, narrowed = narrow_inferred_examples(c, "c1", tmp_path)
-    assert len(narrowed) == 1 and narrowed[0].after == [-2]
-    assert updated.examples[0].accepted == [-2] and updated.examples[1:] == c.examples[1:]
+    assert [x.after for x in narrowed] == [[-2], [], []]
+    assert updated.examples[0].accepted == [-2] and updated.examples[1:] == c.examples[1:2]
     assert c.examples[0].accepted == [-1, -2]
+
+
+def test_rule_review_shows_brief_conflicts_and_protects_saved_answers(tmp_path, monkeypatch):
+    c, _ = bucket_draft()
+    c.examples = [Example(args=[-3, 2], accepted=[-1, -2], source="brief"),
+                  Example(args=[-6, 2], accepted=[-2], source="docstring")]
+    rule = Clause(id="c1", english="Use floor division", lean="decide (result = x / width)")
+    monkeypatch.setattr(spec, "propose_rule", lambda *a, **kw: rule)
+
+    class Reviewer(Asker):
+        def __init__(self, confirm):
+            self.confirm = confirm
+            self.changes = []
+
+        def answer(self, q, contract):
+            return Answer([0])
+
+        def approve_rule(self, contract, clause, preview, narrowed):
+            self.changes = [(e.source, e.before, e.after) for e in narrowed]
+            return self.confirm
+
+        def approve(self, contract):
+            return ApprovalChoice(True)
+
+    for confirm in (False, True):
+        store = Store(tmp_path / str(confirm))
+        reviewer = Reviewer(confirm)
+        settled, approved = session.settle(store, "test", c, reviewer, lambda *a, **kw: None, rule_context="brief")
+        assert reviewer.changes == [("brief", [-1, -2], [-2]), ("docstring", [-2], [])]
+        assert approved and bool(settled.post) == confirm
+        assert settled.examples[:-1] == ([c.examples[0].model_copy(update={"accepted": [-2]})] if confirm else c.examples)
+        assert store.decisions("bucket")[0].scope == ("rule" if confirm else "example")
+
+    store = Store(tmp_path / "existing")
+    prior = Decision(id="prior", function="bucket", question="Where is -3?", args=[-3, 2], accepted=[-1],
+                     scope="example", answered_by="developer", contract_revision=c.revision, run_id="old")
+    store.save_decision(prior)
+    reviewer = Reviewer(True)
+    settled, _ = session.settle(store, "test", c, reviewer, lambda *a, **kw: None, rule_context="brief")
+    assert not reviewer.changes and not settled.post and settled.examples[:-1] == c.examples
+    assert {d.id for d in store.decisions("bucket")} >= {prior.id}
+
+
+def test_mcp_requires_explicit_review_of_example_changes(tmp_path, monkeypatch):
+    from attest import mcp_server
+
+    c, q = bucket_draft()
+    q.candidates[0].clause_lean = "decide (result = x / width)"
+    c.examples = [Example(args=[-3, 2], accepted=[-1, -2], source="brief")]
+    store = Store(tmp_path)
+    monkeypatch.setattr(mcp_server, "_store", lambda _: store)
+    artifact = mcp_server._draft_path(store, "bucket")
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text(c.finalize().model_dump_json(), encoding="utf-8")
+    server = mcp_server.build_server()
+    request = dict(target=f"{tmp_path / 'bucket.py'}::bucket", question_id=q.id, accepted_json="[0]", scope="rule")
+
+    async def call(**changes):
+        response = await server.call_tool("attest_answer", {**request, **changes})
+        assert not response.is_error, response
+        return response.structured_content or json.loads(response.content[0].text)
+
+    async def smoke():
+        proposed = await call()
+        assert proposed["status"] == "needs_developer" and not store.decisions("bucket")
+        assert proposed["narrowed_examples"][0]["after"] == [-2]
+        c.examples.append(Example(args=[-5, 2], accepted=[-3], source="user"))
+        artifact.write_text(c.finalize().model_dump_json(), encoding="utf-8")
+        fresh = await call(approve_example_changes=proposed["review_id"])
+        assert fresh["status"] == "needs_developer" and fresh["review_id"] != proposed["review_id"]
+        approved = await call(approve_example_changes=fresh["review_id"])
+        assert approved["scope"] == "rule" and len(store.decisions("bucket")) == 1
+
+    anyio.run(smoke)

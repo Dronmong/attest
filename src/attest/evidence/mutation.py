@@ -144,14 +144,15 @@ def run_mutation(ev: Evidence, source_path: Path, limit: int = 40, max_cases: in
     if not cases:
         return rep
     orig = {_key(cr.py.args): cr.py.out for cr in base}
-    src = source_path.read_text(encoding="utf-8")
+    src = ev.snapshot.source if ev.snapshot is not None else source_path.read_text(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="attest-mutants-") as work:
         for m in mutants(src, ev.contract.function, limit):
             rep.total += 1
             f = Path(work) / f"{m.id}.py"
             f.write_text(m.source, encoding="utf-8")
             try:
-                with PyRunner(f, ev.contract.function, ev.types, timeout=1.0, return_type=ev.return_type) as r:
+                snap = ev.snapshot.model_copy(update={"source": m.source}) if ev.snapshot is not None else None
+                with PyRunner(f, ev.contract.function, ev.types, timeout=1.0, return_type=ev.return_type, snapshot=snap) as r:
                     outs = r.run(cases)
             except RuntimeError:
                 rep.inconclusive += 1

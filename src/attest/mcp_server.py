@@ -65,7 +65,9 @@ def _summary(result, contract) -> dict[str, Any]:
                     for c in contract.pre + contract.post],
         "counterexamples": wits[:6],
         "translation": result.translation.model_dump() if result.translation else None,
-        "proofs": [{"clause": p.clause_id, "status": p.status, "method": p.method} for p in result.proofs],
+        "proofs": [{"clause": p.clause_id, "status": p.status, "method": p.method,
+                    **({"checked_helpers": [h.model_dump() for h in p.checked_helpers]} if p.checked_helpers else {})}
+                   for p in result.proofs],
         "decisions": result.decisions_checked,
         "mutation": result.signals.get("mutation"),
         "unsupported": result.unsupported,
@@ -101,7 +103,7 @@ def build_server():
         path, fn = _split(target)
         store = _store(path)
         if store.approved_contract(fn) is None:
-            snap = snapshot_of(path, fn)
+            snap = snapshot_of(path, fn, boundary=store.repo)
             bundle, sig = bundle_for_existing(store, path, fn, snap)
             with redirect_stdout(io.StringIO()):
                 c, sess, _ = spec.draft_contract(bundle, sig, store.root / "llm-cache")
@@ -128,17 +130,20 @@ def build_server():
 
     @server.tool(description="Record the developer's answer to an open question. `accepted_json` is a JSON array of "
                              "every acceptable output for the question's input. scope: 'example' (this input only) "
-                             "or 'rule' (apply the option's general rule; only when the developer says so).")
-    def attest_answer(target: str, question_id: str, accepted_json: str, scope: str = "example") -> dict:
+                             "or 'rule' (apply the option's general rule; only when the developer says so). If the "
+                             "rule changes draft examples, relay the review and pass its ID only after approval.")
+    def attest_answer(target: str, question_id: str, accepted_json: str, scope: str = "example",
+                      approve_example_changes: str = "") -> dict:
         from .agents import spec
         from .evidence.engine import _key
         from .evidence.rules import narrow_inferred_examples, preview_rule
         from .pytypes import parse_type, to_python
         from .questions import Answer, apply_answer
-        from .records import Contract
+        from .pipeline import contract_with_decisions
+        from .records import Contract, sha
         path, fn = _split(target)
         store = _store(path)
-        c = Contract.model_validate_json(_draft_path(store, fn).read_text(encoding="utf-8"))
+        c = Contract.model_validate_json(_draft_path(store, fn).read_text(encoding="utf-8")).finalize()
         q = next((x for x in c.open_questions if x.id == question_id), None)
         if q is None:
             return {"error": f"no open question {question_id}"}
@@ -166,8 +171,20 @@ def build_server():
             preview = preview_rule(c, q, accepted, clause, store.build)
             if not preview.problem:
                 new, narrowed = narrow_inferred_examples(new, clause.id, store.build)
+            decisions = store.decisions(fn)
+            checked = contract_with_decisions(new, decisions)
             problems = [preview.problem] if preview.problem else spec.check_draft(
-                new.model_copy(update={"open_questions": []}))
+                checked.model_copy(update={"open_questions": []}))
+            if narrowed and not problems:
+                changes = [asdict(ex) for ex in narrowed]
+                review_id = sha([c.revision, q.model_dump(mode="json"), accepted, clause.lean, changes,
+                                 [decision.model_dump(mode="json") for decision in decisions]])
+                if approve_example_changes != review_id:
+                    return {"status": "needs_developer", "review_id": review_id, "rule": clause.english,
+                            "lean": clause.lean, "preview": asdict(preview), "narrowed_examples": changes,
+                            "instruction": "Show the rule and example changes to the developer. After explicit approval, "
+                                           "send the review_id as approve_example_changes. To keep only the answer, "
+                                           "send scope='example'."}
         if problems:
             new, d = apply_answer(c, q, Answer(accepted, "example", answered_by="developer (via MCP)"), "mcp")
             narrowed = []

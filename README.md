@@ -27,7 +27,7 @@ process, and the translated model agrees with CPython on every case tested (over
 | **Verify existing code** | `attest verify file.py::fn` drafts a contract without reading the body, asks about real ambiguities, tests (named examples, random, exhaustive), translates, and proves. |
 | **Build and verify** | `attest build --task task.json --agent sdk` runs a coding agent and the spec agent in parallel from one brief. Questions are asked while coding continues. Approving a contract freezes it. Counterexamples go back to the coding agent, and the fix is checked against the same contract. |
 | **Remember decisions** | The terminal previews a proposed Lean rule on nearby inputs before asking you to save it. `attest check` reuses both confirmed examples and approved rules on later revisions. |
-| **Prove** | `py2lean` translates a growing Python subset to Lean. Attest tries automatic induction for adjacent-pair and local map/filter accumulation loops, a tactic ladder, and an optional proof agent. It can also check supplied tactics. Verified fixtures include binary search, interval merging, and a historical sliding-window repair. |
+| **Prove** | `py2lean` translates a growing Python subset to Lean. Attest tries checked helper equations, automatic loop induction, a tactic ladder, and an optional proof agent. Automatic induction handles adjacent pairs, local map/filter loops, sums, prefix sums, stable deduplication, and supported indexed pair searches. Attest can also check supplied tactics. |
 | **Find weak contracts** | `--mutation` injects small bugs. `--determinacy` probes for alternative outputs when the intended output is unique. `--ensemble N` drafts N independent contracts and asks about inputs where they disagree. |
 | **Reuse contract examples** | `--reuse-specs` gives the drafter examples from approved contracts for similarly typed functions. |
 | **Replay** | `attest replay <certificate>` rechecks a directory or ZIP, recompiles the proofs in a fresh Lean process, and reruns Python cases. |
@@ -52,10 +52,10 @@ Reports group observed violations by failed clause and count the Python executio
 Determinacy probes can show two accepted outputs for the same input. Their scope is the alternatives tried.
 When you answer an intent question, Attest checks that a proposed rule accepts your answer and excludes the
 options you declined on that input. The terminal shows a nearby case where the rule changes what the contract
-allows and, when found, a case where two outputs still pass. These examples help you decide whether to save the
-rule. It can also narrow an inferred example with several possible outputs, showing the proposed change before
-confirmation. The preview comes from a bounded search of the Lean contract. Attest checks approved examples
-against the real Python separately.
+allows and, when found, a case where two outputs still pass. If the rule conflicts with examples generated
+from the brief, docstring, or inference, the review shows which outputs it would remove. Approve the rule
+and the edits together or keep your answer for just the input you reviewed. Saved answers and test examples
+remain part of the checks. The preview comes from a bounded search of the Lean contract.
 
 The translator supports direct recursion in functions without loops, Unicode scalar strings, stepped list and
 string slices, fallible list comprehensions, nested tuples, and variable-step `range` loops. Dictionaries support
@@ -63,9 +63,19 @@ scalar keys and values, `get(key, default)`, subscripting with `KeyError`, membe
 equality between matching types, and writes to locally constructed dictionaries without aliases. Dictionary
 JSON uses ordered arrays of `[key, value]` pairs with unique keys.
 
+`sorted` supports descending integer and integer-pair lists using a literal `reverse=True`. A key like
+`lambda pair: pair[0]` can select an integer field from a tuple, with the original order preserved on ties.
+
 Simple frozen dataclasses work as inputs, outputs, and local values. Declare the dataclass in the same module
 with `@dataclass(frozen=True)` and typed fields in constructor order. Use field arrays in JSON. Python's
 recursion-depth limit is checked in CPython. Translation checks report the scope separately from proofs.
+
+Attest translates typed helper calls across local Python modules, including named imports, module aliases,
+and relative imports in regular packages. The translated modules use function definitions and static local
+imports, and package initializers can contain comments or a docstring. Approved return equations from a
+helper are proved against the exact implementation before they can support a caller's proof. Attest freezes
+the local dependencies with the entry file so a helper change invalidates the source revision and a
+certificate can run independently of the original checkout.
 
 ## Safety and honesty rules
 
@@ -75,8 +85,9 @@ recursion-depth limit is checked in CPython. Translation checks report the scope
 * **No cheating proofs.** Models never write whole Lean files. Their text goes into fixed templates through a
   syntax gate, which rejects `sorry`, `axiom`, `native_decide`, `#eval`, metaprogramming, and similar. A second
   audit restates the theorem with fully qualified names and checks `#print axioms`.
-* **Isolation.** Lean builds and the code under test run in a Windows AppContainer. It has no network and can't see
-  your files except its own work folder. Escape tests (`tests/test_sandbox_escape.py`) confirm this.
+* **Isolation.** Lean checks and the code under test run in a Windows AppContainer by default. Linux CI
+  uses Docker with read-only worker files and runtime mounts, private scratch space, and no external network.
+  Explicit Docker mode fails if isolation is unavailable.
 * **Assumptions are regulated.** The proof agent may *propose* an expensive-to-prove fact. It's used only after
   passing every gate: it doesn't mention your code, it ranges over plain data only, testing finds no
   counterexample, the cheap tactics can't prove it, an independent model reviews it, and you approve it. It then
@@ -178,12 +189,46 @@ same arguments against the current saved file.
 | `attest assumptions --discharge [--id ID] [--tactics FILE]` | Check approved assumptions with Lean and save a replayable proof or counterexample |
 | `attest eval --variants a,b,c,d,e` | Run selected evaluation variants with the task's recordings when `--replay` is supplied |
 | `attest eval --suite <tasks> --variants b,c --coder sdk --trials 2 --prove` | Run paired sequential and parallel trials with the Claude coder and the built-in Lean tactic ladder |
+| `attest eval --suite <tasks> --variants f,c --coder sdk --trials 2 --prove` | Compare one Claude conversation for coding and specification with the parallel agents |
 | `attest eval-history --suite evals/historical [--automatic] [--no-prove]` | Check a historical regression with a retrospective contract. `--automatic` leaves the held-out tactics unused. |
 | `attest mcp` | MCP server over stdio |
 
+For pull-request checks, copy [the GitHub Actions template](integrations/github/attest.yml) to
+`.github/workflows/attest.yml`. Set `ATTEST_REVISION` to the full commit SHA of a trusted Attest build that
+includes Docker support. Keep approved contracts, decisions, and supplied proofs on the base branch.
+The job uses a separate policy checkout and runs the proposed code only inside isolated workers. Set
+`ATTEST_REQUIRE_PROOFS` to `true` to fail when a proof or translation is open. If you make the result a
+required check, protect the workflow definition through your repository's rules so pull requests can't
+change their own check. [Strict CI example](examples/ci)
+
+On Linux with a local Docker daemon and a uv-managed Python, run `docker pull ubuntu:24.04` and
+`ATTEST_SANDBOX=docker uv run --managed-python attest ci --repo .`. Attest uses the local image and leaves
+networking disabled inside each worker.
+
 Copy the `args` array from a witness in `attest check --json` to `attest reproduce --args` while iterating
 on a fix. Reproduce checks only that input. The exit status is 0 for a passing case, 1 for a violation,
-and 2 for an excluded input or an inconclusive check. Run `attest check` for the broader evidence.
+and 2 for an excluded input or an inconclusive check. With `--pytest test_regression.py --module package.logic`,
+it can export a failing case as a standalone test. Use a saved confirmed example or supply the confirmed return
+value as JSON with `--expect`. Attest checks it against the approved contract and writes a new file. The test
+runs in ordinary pytest without Attest or Lean. A successful export of a failing case still exits with status 1.
+
+Use `attest check --cases review-inputs.json --json` to check reviewer-selected inputs before generated cases.
+The file is a JSON array of positional-argument arrays. The JSON result includes Python, Lean oracle, proof,
+and first-witness timings. First-witness timing measures when the check recognizes a violation internally.
+
+To verify a function through its helpers, approve each helper contract against the file that defines it.
+For example, `attest verify logic.py::positive --contract positive.json --no-agent` saves the reviewed contract.
+Checking a caller can use a helper clause written as `result == expression` or `decide (result = expression)`.
+Attest proves the equation for the helper body in the current translation. Lean must establish the helper's
+input restrictions at its call site to use that equation. The report lists the checked clauses and their contract
+revisions. The caller's certificate includes the helper lemmas and replays without the original contract store.
+
+Automatic induction can also prove a loop that updates an integer accumulator over one list, including an
+output list that records each successive value. It handles stable deduplication written as a membership guard
+around an append or a guard that skips an already seen item. For example, a running-total loop can be checked
+against `result == xs.sum` and proved equivalent to `return sum(xs)` by `attest refactor`.
+For searches like `two_sum`, Attest can prove a nested loop that compares the sum, difference, or product of
+values at two distinct positions to a target and returns early when it finds a match.
 
 Put a proof file in `.attest/proofs/<function>.json` to reuse it through CLI checks, VS Code, MCP, and CI.
 Its `tactics` object maps postcondition IDs to Lean tactic bodies. An optional `lemmas` array contains
@@ -195,6 +240,16 @@ Evaluation timings from `--replay` measure replay execution. For live comparison
 fixed and use repeated trials with `--variants b,c`. Recordings for separate coder trials use separate caches.
 Seeded defect counts apply to the scripted coder. Live coders are scored on the material probes for the contract
 and tracked separately through tests and verdicts. [Historical cases and their evidence](evals/historical/README.md)
+
+Use `f,c` to compare a single continuing conversation with the parallel workflow. Mode `f` resumes the coding
+conversation for drafting, rule proposals, and repairs. Evaluation reports both contract misses and whether the
+final candidate itself matches the reference on the held-out inputs. First feedback means a question or a failing
+check. The final verdict time includes saving the checked candidate and report.
+
+`scripts/eval_paired_live.py` runs the bounded live sequential/parallel pilot with fixture-simulated answers.
+Pass `--baseline f` to use the same-session baseline.
+`scripts/eval_proof_batch.py` rechecks correct and seeded bad Python revisions offline. Both accept `--out`
+and save evidence as the runs finish. [Overnight pilot results](evals/results/dec2-overnight/results.md)
 
 ## Layout
 

@@ -44,7 +44,7 @@ def stage(store: Store, path: Path, function: str, *, candidate: Contract | None
     old = store.approved_contract(function)
     if old is None:
         raise ValueError(f"{function} has no approved contract to review")
-    snap = snapshot_of(path, function)
+    snap = snapshot_of(path, function, boundary=store.repo)
     sig = signature_of(snap.source, function)
     if sig != old.signature:
         raise ValueError("the callable signature changed. Review a new verification contract for this signature")
@@ -76,7 +76,7 @@ def approve(store: Store, path: Path, function: str, review: str) -> Contract:
     staged = DriftReview.model_validate_json(_review_path(store, function, review).read_text(encoding="utf-8"))
     if staged.id != review or staged.digest() != review or staged.candidate.function != function:
         raise ValueError("the saved proposal does not match the requested review")
-    if snapshot_of(path, function).revision != staged.source_revision:
+    if snapshot_of(path, function, boundary=store.repo).revision != staged.source_revision:
         raise ValueError("the source changed. Stage a fresh review before approving it")
     decisions = store.decisions(function)
     if sha([d.model_dump(mode="json") for d in decisions]) != staged.decisions_revision:
@@ -84,7 +84,7 @@ def approve(store: Store, path: Path, function: str, review: str) -> Contract:
     problems = staged.problems or spec.check_draft(staged.candidate, store.build)
     if problems or staged.candidate.open_questions:
         raise ValueError("the proposal has unresolved questions or validation problems")
-    if snapshot_of(path, function).revision != staged.source_revision:
+    if snapshot_of(path, function, boundary=store.repo).revision != staged.source_revision:
         raise ValueError("the source changed while the proposal was being checked")
     store.save_contract(staged.candidate, approved=True, source=path, expected_approval=staged.base)
     return staged.candidate
