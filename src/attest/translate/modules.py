@@ -22,6 +22,13 @@ class ModuleFunction:
     signature: Signature
 
 
+def is_package_marker(path: str, source: str) -> bool:
+    if PurePosixPath(path).name != "__init__.py":
+        return False
+    return all(isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+               for node in ast.parse(source).body)
+
+
 def project_bindings(snap: Snapshot, signature: Signature, unsupported: type[Exception]
                      ) -> tuple[dict[str, ModuleFunction], dict[str, dict[str, str]]]:
     files = {snap.entry: snap.source, **snap.modules}

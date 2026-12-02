@@ -97,7 +97,7 @@ def refactor_file(domain: Contract, old: LeanModel, new: LeanModel, *, old_lemma
     bindings = sig.binders()
     quantifier = f"∀ {bindings}, " if bindings else ""
     helpers = [f"{ns}.{name}" for ns, model in ((old_ns, old), (new_ns, new))
-               for name in re.findall(r"^def (attest[A-Z][a-zA-Z]+) ", model.text, flags=re.M)]
+               for name in re.findall(r"^def (attest[A-Z][a-zA-Z]+|fn_\w+) ", model.text, flags=re.M)]
     unfold = ", ".join([f"{old_ns}.model", f"{new_ns}.model", "AttestRefactor.pre", *helpers,
                         *(f"AttestRefactor.{c.id}" for c in domain.pre)])
     models = []

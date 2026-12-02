@@ -30,7 +30,7 @@ def save(run: Path, target: str, baseline: bytes, snapshot: Snapshot, decisions:
     checked = Path(snapshot.path).read_bytes()
     if checked.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n") != snapshot.source:
         raise ValueError("the coding worktree changed after the checked snapshot was captured")
-    if snapshot.entry and workspace is not None:
+    if workspace is not None:
         target_path = (workspace / target).resolve()
         current = _workspace_snapshot(workspace, target_path, snapshot.function, snapshot.source)
         if current.revision != snapshot.revision:
@@ -63,8 +63,7 @@ def save(run: Path, target: str, baseline: bytes, snapshot: Snapshot, decisions:
     manifest = {"target": target, "base_sha256": _digest(baseline), "candidate_sha256": _digest(checked),
                 "patch_sha256": patch_hash,
                 "decisions_sha256": _digest(decisions_bytes)}
-    if snapshot.entry:
-        manifest["local_modules"] = sorted(snapshot.modules)
+    manifest["local_modules"] = sorted(snapshot.modules)
     (run / "handoff.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return patch if patch_hash else None
 
@@ -93,17 +92,19 @@ def inspect(run: Path, workspace: Path) -> dict:
 
     source = candidate.read_text(encoding="utf-8")
     files = manifest.get("local_modules")
-    if files:
+    dependencies_changed = False
+    if files is not None:
         revision = _workspace_snapshot(workspace, path, result.function, source)
-        if revision.revision != result.source_revision or sorted(revision.modules) != files:
-            return {"status": "stale", "target": target.as_posix(), "patch_path": None,
-                    "problem": "A local Python dependency differs from the checked candidate."}
+        dependencies_changed = revision.revision != result.source_revision or sorted(revision.modules) != files
     elif Snapshot(path=str(candidate), function=result.function, source=source).finalize().revision != result.source_revision:
         raise ValueError("the saved candidate does not match the checked source revision")
 
     current = path.read_bytes() if path.is_file() else None
     problem = ""
-    if current is not None and _digest(current) == manifest["base_sha256"]:
+    if dependencies_changed:
+        status = "stale"
+        problem = "A local Python dependency differs from the checked candidate."
+    elif current is not None and _digest(current) == manifest["base_sha256"]:
         status = "matches-base" if manifest["patch_sha256"] else "unchanged"
         if manifest["patch_sha256"]:
             check = subprocess.run(["git", "--work-tree", str(workspace), "apply", "--check", str(patch.resolve())], cwd=workspace,
@@ -116,7 +117,8 @@ def inspect(run: Path, workspace: Path) -> dict:
     else:
         status = "stale"
         problem = "The target file differs from the one copied at the start of the build."
-    return {"status": status, "target": target.as_posix(), "patch_path": str(patch) if manifest["patch_sha256"] else None,
+    return {"status": status, "target": target.as_posix(),
+            "patch_path": str(patch) if manifest["patch_sha256"] and not dependencies_changed else None,
             "contract_path": str(contract_path), "decisions_path": str(decisions),
             "source_revision": result.source_revision, "contract_revision": result.contract_revision,
             "contract_approved": result.contract_approved, "verdict": result.verdict, "problem": problem}

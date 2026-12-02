@@ -4,8 +4,9 @@ from pathlib import Path
 
 from attest.ci import check_refactors
 from attest.evidence.engine import EvidenceConfig
+from attest.handoff import inspect, save
 from attest.pysource import signature_of
-from attest.records import Clause, Contract
+from attest.records import Clause, Contract, Result
 from attest.report.certificate import pack, replay
 from attest.store import Store
 from attest.workflow import check, reproduce, snapshot_of
@@ -75,6 +76,9 @@ def test_refactor_baseline_compares_imported_python_from_base_commit(tmp_path):
     for args in [("init",), ("add", "caller.py", "helper.py", ".attest/contracts"),
                  ("-c", "user.name=Attest test", "-c", "user.email=attest@example.invalid", "commit", "-m", "baseline")]:
         subprocess.run(["git", *args], cwd=app.repo, check=True, capture_output=True)
+    write(helper, "def adjust(value: int) -> int:\n    return 1 + value\n")
+    comparison, = check_refactors(app, "HEAD", CFG, prove=True)
+    assert comparison.result.verdict == "equivalent" and comparison.result.proof.status == "proved"
     write(helper, "def adjust(value: int) -> int:\n    return value + 2\n")
     comparison, = check_refactors(app, "HEAD", CFG, prove=True)
     assert comparison.function == "run" and comparison.result.verdict == "changed"
@@ -90,3 +94,40 @@ def test_module_level_rebinding_falls_back_to_python_evidence(tmp_path):
     assert result.verdict == "tested" and result.translation is None and not result.proofs
     assert "module-level code" in result.unsupported[0]
     assert "helper.py" in snapshot_of(target, "run").modules
+
+
+def test_empty_package_preserves_single_module_translation(tmp_path):
+    from attest.workflow import make_model
+
+    app = Store(tmp_path)
+    source = ("from dataclasses import dataclass\n\n@dataclass(frozen=True)\nclass Box:\n    value: int\n\n"
+              "def read(box: Box) -> int:\n    return box.value\n")
+    path = write(app.repo / "scoring" / "body.py", source)
+    write(path.parent / "__init__.py", "# Package marker\n")
+    contract = approve(app, path, "read", "result == box")
+    snapshot = snapshot_of(path, "read")
+    model, problems = make_model(snapshot, contract, None, True)
+    assert model is not None and not problems and snapshot.modules.keys() == {"scoring/__init__.py"}
+
+
+def test_checked_candidate_patch_becomes_stale_when_a_helper_changes(tmp_path):
+    app = Store(tmp_path / "app")
+    subprocess.run(["git", "init"], cwd=app.repo, check=True, capture_output=True)
+    source = "from helper import adjust\n\ndef run(value: int) -> int:\n    return adjust(value)\n"
+    helper = "def adjust(value: int) -> int:\n    return value + 1\n"
+    target = write(app.repo / "caller.py", source.replace("return adjust(value)", "pass"))
+    write(app.repo / "helper.py", helper)
+    candidate = write(tmp_path / "candidate" / "caller.py", source)
+    write(candidate.parent / "helper.py", helper)
+    snapshot = snapshot_of(candidate, "run")
+    contract = approve(app, target, "run", "result == value + 1")
+    run = app.run_dir("handoff")
+    save(run, "caller.py", target.read_bytes(), snapshot, [], workspace=app.repo)
+    (run / "contract.json").write_text(contract.model_dump_json(), encoding="utf-8")
+    result = Result(function="run", source_revision=snapshot.revision, contract_revision=contract.revision,
+                    contract_approved=True)
+    (run / "result.json").write_text(result.model_dump_json(), encoding="utf-8")
+    assert inspect(run, app.repo)["status"] == "matches-base"
+    write(app.repo / "helper.py", helper.replace("+ 1", "+ 2"))
+    review = inspect(run, app.repo)
+    assert review["status"] == "stale" and review["patch_path"] is None and review["contract_approved"]

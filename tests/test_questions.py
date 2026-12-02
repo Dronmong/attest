@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+
+import anyio
 
 from attest.agents import session, spec
 from attest.agents.spec import check_questions
@@ -156,3 +159,36 @@ def test_rule_review_shows_brief_conflicts_and_protects_saved_answers(tmp_path, 
     settled, _ = session.settle(store, "test", c, reviewer, lambda *a, **kw: None, rule_context="brief")
     assert not reviewer.changes and not settled.post and settled.examples[:-1] == c.examples
     assert {d.id for d in store.decisions("bucket")} >= {prior.id}
+
+
+def test_mcp_requires_explicit_review_of_example_changes(tmp_path, monkeypatch):
+    from attest import mcp_server
+
+    c, q = bucket_draft()
+    q.candidates[0].clause_lean = "decide (result = x / width)"
+    c.examples = [Example(args=[-3, 2], accepted=[-1, -2], source="brief")]
+    store = Store(tmp_path)
+    monkeypatch.setattr(mcp_server, "_store", lambda _: store)
+    artifact = mcp_server._draft_path(store, "bucket")
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text(c.finalize().model_dump_json(), encoding="utf-8")
+    server = mcp_server.build_server()
+    request = dict(target=f"{tmp_path / 'bucket.py'}::bucket", question_id=q.id, accepted_json="[0]", scope="rule")
+
+    async def call(**changes):
+        response = await server.call_tool("attest_answer", {**request, **changes})
+        assert not response.is_error, response
+        return response.structured_content or json.loads(response.content[0].text)
+
+    async def smoke():
+        proposed = await call()
+        assert proposed["status"] == "needs_developer" and not store.decisions("bucket")
+        assert proposed["narrowed_examples"][0]["after"] == [-2]
+        c.examples.append(Example(args=[-5, 2], accepted=[-3], source="user"))
+        artifact.write_text(c.finalize().model_dump_json(), encoding="utf-8")
+        fresh = await call(approve_example_changes=proposed["review_id"])
+        assert fresh["status"] == "needs_developer" and fresh["review_id"] != proposed["review_id"]
+        approved = await call(approve_example_changes=fresh["review_id"])
+        assert approved["scope"] == "rule" and len(store.decisions("bucket")) == 1
+
+    anyio.run(smoke)

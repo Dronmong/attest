@@ -184,12 +184,6 @@ same arguments against the current saved file.
 | `attest report [run]` | Open the HTML report |
 | `attest ci` | Pull-request mode: check every approved contract |
 | `attest ci --require-proofs` | Require unconditional Lean proofs and CPython translation evidence for every approved target |
-
-For pull-request checks, copy [the GitHub Actions template](integrations/github/attest.yml) to
-`.github/workflows/attest.yml`. Commit the approved contract pointers and revisions under `.attest/contracts`
-and any saved decisions and supplied proofs. Set the repository variable `ATTEST_REQUIRE_PROOFS` to `true`
-to fail when a proof or translation is open. The job summary shows Python checks, CPython agreement,
-Lean proof status, and a witness if the code violates a requirement. [Strict CI example](examples/ci)
 | `attest assumptions` | List, approve, or reject regulated assumptions |
 | `attest assumptions --discharge [--id ID] [--tactics FILE]` | Check approved assumptions with Lean and save a replayable proof or counterexample |
 | `attest eval --variants a,b,c,d,e` | Run selected evaluation variants with the task's recordings when `--replay` is supplied |
@@ -198,11 +192,17 @@ Lean proof status, and a witness if the code violates a requirement. [Strict CI 
 | `attest eval-history --suite evals/historical [--automatic] [--no-prove]` | Check a historical regression with a retrospective contract. `--automatic` leaves the held-out tactics unused. |
 | `attest mcp` | MCP server over stdio |
 
+For pull-request checks, copy [the GitHub Actions template](integrations/github/attest.yml) to
+`.github/workflows/attest.yml`. Commit the approved contract pointers and revisions under `.attest/contracts`
+and any saved decisions and supplied proofs. Set the repository variable `ATTEST_REQUIRE_PROOFS` to `true`
+to fail when a proof or translation is open. The job summary shows Python checks, CPython agreement,
+Lean proof status, and a witness if the code violates a requirement. [Strict CI example](examples/ci)
+
 Copy the `args` array from a witness in `attest check --json` to `attest reproduce --args` while iterating
 on a fix. Reproduce checks only that input. The exit status is 0 for a passing case, 1 for a violation,
 and 2 for an excluded input or an inconclusive check. Run `attest check` for the broader evidence.
 
-To verify a function through its helpers, approve the helper contracts against the same Python file first.
+To verify a function through its helpers, approve each helper contract against the file that defines it.
 For example, `attest verify logic.py::positive --contract positive.json --no-agent` saves the reviewed contract.
 Checking a caller can use a helper clause written as `result == expression` or `decide (result = expression)`.
 Attest proves the equation for the helper body in the current translation. Lean must establish the helper's

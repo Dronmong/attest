@@ -1269,8 +1269,9 @@ def _translate_source(snap: Snapshot, sig: Signature, *, named_errors: bool) -> 
     functions: dict = {}
     paths = {}
     bindings = {}
-    if snap.entry:
-        from .modules import project_bindings
+    from .modules import is_package_marker, project_bindings
+
+    if snap.entry and not all(is_package_marker(path, text) for path, text in snap.modules.items()):
         project, bindings = project_bindings(snap, sig, Unsupported)
         functions = {key: (part.node, part.signature) for key, part in project.items()}
         paths = {key: part.path for key, part in project.items()}
@@ -1291,6 +1292,7 @@ def _translate_source(snap: Snapshot, sig: Signature, *, named_errors: bool) -> 
                 functions[name] = (node, sig if name == function else signature_of(source, name))
             except Exception:
                 continue  # functions without full annotations cannot be called from translated code
+        paths = dict.fromkeys(functions, snap.entry)
     counter = [0]
     done: dict[str, tuple[str, str, str]] = {}
     uses_stepped_slice = False
