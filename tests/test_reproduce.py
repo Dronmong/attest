@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 
 import anyio
 from typer.testing import CliRunner
@@ -62,3 +64,82 @@ def test_reproduce_preserves_a_saved_example_while_iterating_on_a_fix(tmp_path):
         assert repaired["source_revision"] != violation["source_revision"]
 
     anyio.run(check_repair)
+
+
+def test_export_runs_as_pytest_and_respects_multiple_confirmed_outputs(tmp_path):
+    source = tmp_path / "lookup.py"
+    initial = "def lookup(x: int) -> tuple[int, bool]:\n    return (0, False)\n"
+    source.write_text(initial, encoding="utf-8")
+    store = Store(tmp_path)
+    contract = Contract(function="lookup", signature=signature_of(initial, "lookup"), post=[
+        Clause(id="c1", english="The first field echoes the input", lean="result.1 == x")]).finalize()
+    store.save_contract(contract, approved=True, source=source)
+    store.save_decision(Decision(id="pair", function="lookup", question="Which pair is allowed?",
+                                 args=[3], accepted=[[3, True], [3, False]], scope="example"))
+    runner = CliRunner()
+    destination = tmp_path / "test_lookup_regression.py"
+    command = ["reproduce", f"{source}::lookup", "--args", "[3]", "--pytest", str(destination),
+               "--module", "lookup", "--json"]
+    invalid = runner.invoke(app, [*command, "--expect", "[0,false]"])
+    assert invalid.exit_code == 2 and not destination.exists()
+    exported = runner.invoke(app, command)
+    assert exported.exit_code == 1 and json.loads(exported.stdout)["expected"] == [[3, True], [3, False]]
+    artifact = destination.read_bytes()
+    assert runner.invoke(app, command).exit_code == 2 and destination.read_bytes() == artifact
+
+    def run_test():
+        return subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", destination.name],
+                              cwd=tmp_path, capture_output=True, text=True, timeout=20)
+
+    assert run_test().returncode == 1
+    source.write_text(initial.replace("(0, False)", "(x, True)"), encoding="utf-8")
+    result = run_test()
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_check_accepts_review_inputs_and_exposes_timing(tmp_path):
+    source = tmp_path / "shape.py"
+    program = "def valid(name: str) -> bool:\n    return True\n"
+    source.write_text(program, encoding="utf-8")
+    store = Store(tmp_path)
+    contract = Contract(function="valid", signature=signature_of(program, "valid"), post=[
+        Clause(id="c1", english="Reject trailing newline", lean="if name.toList.contains '\\n' then !result else true"),
+    ]).finalize()
+    store.save_contract(contract, approved=True, source=source)
+    inputs = tmp_path / "cases.json"
+    inputs.write_text(json.dumps([["a\n"]]), encoding="utf-8")
+    command = ["check", f"{source}::valid", "--cases", str(inputs), "--no-prove", "--random-n", "0",
+               "--max-len", "0", "--json"]
+    result = CliRunner().invoke(app, command)
+    assert result.exit_code == 1, result.output
+    data = json.loads(result.stdout)
+    assert data["tests"][0]["name"] == "review inputs"
+    assert data["tests"][0]["witnesses"][0]["args"] == ["a\n"]
+    assert data["timing"]["first_witness_seconds"] > 0
+    assert data["timing"]["python_runs"] >= 1 and data["timing"]["oracle_runs"] >= 1
+    inputs.write_text("[[true]]", encoding="utf-8")
+    assert CliRunner().invoke(app, command).exit_code == 2
+
+
+def test_ci_uses_the_separate_approved_contracts_and_requires_the_target(tmp_path):
+    base = tmp_path / "base"
+    proposed = tmp_path / "proposed"
+    base.mkdir()
+    proposed.mkdir()
+    program = "def scale(x: int) -> int:\n    return x * 3\n"
+    source = proposed / "logic.py"
+    source.write_text(program, encoding="utf-8")
+    baseline = base / source.name
+    baseline.write_text(program.replace("* 3", "* 2"), encoding="utf-8")
+    signature = signature_of(program, "scale")
+    for root, target, multiplier in [(base, baseline, 2), (proposed, source, 3)]:
+        c = Contract(function="scale", signature=signature, post=[
+            Clause(id="c1", english="Scale the input", lean=f"result == x * {multiplier}")]).finalize()
+        Store(root).save_contract(c, approved=True, source=target)
+    cli = CliRunner()
+    args = ["ci", "--repo", str(proposed), "--policy-repo", str(base), "--random-n", "0", "--no-prove"]
+    outcome = cli.invoke(app, args)
+    assert outcome.exit_code == 1 and "violation" in (base / ".attest/ci-summary.md").read_text(encoding="utf-8")
+    source.unlink()
+    missing = cli.invoke(app, args)
+    assert missing.exit_code == 1 and "source not found" in (base / ".attest/ci-summary.md").read_text(encoding="utf-8")

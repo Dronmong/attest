@@ -1,7 +1,5 @@
-# Attest pull-request check.
-# Re-checks every function that has an approved contract in .attest/contracts against
-# the contract and every saved decision, and writes a summary on the GitHub Actions run.
-# Commit .attest/contracts, .attest/decisions, and optional .attest/proofs; .attest/runs and build output are ignored.
+# Store approved contracts, decisions, and proof inputs on the base branch.
+# Set ATTEST_REVISION to the full commit SHA of a trusted Attest build with Docker support.
 name: attest
 on:
   pull_request:
@@ -13,10 +11,20 @@ permissions:
 jobs:
   attest:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
+    env:
+      ATTEST_SANDBOX: docker
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out proposed source
+        uses: actions/checkout@v4
         with:
+          path: candidate
+          persist-credentials: false
+      - name: Check out approved requirements
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          path: policy
           persist-credentials: false
       - uses: astral-sh/setup-uv@v5
         with:
@@ -25,9 +33,16 @@ jobs:
         run: |
           curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
-      - name: Install Attest
-        # Pin the Attest Git revision once the version you want is published.
-        run: uv tool install --python 3.12 git+https://github.com/Dronmong/attest
+      - name: Install trusted verifier and local container image
+        env:
+          ATTEST_REVISION: ${{ vars.ATTEST_REVISION }}
+        run: |
+          if ! [[ "$ATTEST_REVISION" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'Set the ATTEST_REVISION repository variable to a trusted Attest commit SHA.' >&2
+            exit 1
+          fi
+          docker pull ubuntu:24.04
+          uv tool install --python 3.12 --managed-python "git+https://github.com/Dronmong/attest@$ATTEST_REVISION"
       - name: Build the pinned Lean toolchain and library
         run: attest setup
       - name: Check approved contracts
@@ -35,7 +50,7 @@ jobs:
           REQUIRE_PROOFS: ${{ vars.ATTEST_REQUIRE_PROOFS }}
         run: |
           if [ "$REQUIRE_PROOFS" = true ]; then
-            attest ci --repo . --require-proofs
+            attest ci --repo candidate --policy-repo policy --require-proofs
           else
-            attest ci --repo .
+            attest ci --repo candidate --policy-repo policy
           fi

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -39,6 +40,8 @@ class Oracle:
         self.contract = contract
         self.model = model
         self.runner = runner
+        self.process_seconds = 0.0
+        self.process_calls = 0
         types = [parse_type(p.py_type) for p in contract.signature.params]
         self.dict_args = [(i, t) for i, t in enumerate(types) if t.contains_dict]
         self.tuple_args = [(i, t) for i, t in enumerate(types) if t.needs_product_codec]
@@ -99,7 +102,10 @@ class Oracle:
             if self.wide_output and out is not None:
                 out = to_lean_json(self.output_type, out)
             lines.append(json.dumps({"args": args, "out": out, "model": bool(include_model and self.model)}))
+        started = time.perf_counter()
         run = toolchain.run_main(self.file, "\n".join(lines) + "\n", timeout=timeout, runner=self.runner)
+        self.process_seconds += time.perf_counter() - started
+        self.process_calls += 1
         if run.timed_out:
             if len(cases) == 1:
                 a, o, m = cases[0]

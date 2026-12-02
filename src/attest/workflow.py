@@ -74,7 +74,7 @@ def finish(store: Store, run_id: str, snap_path: Path, snapshot: Snapshot, contr
            model: LeanModel | None, approved: bool, cfg: EvidenceConfig, prove: bool, proof_agent,
            log: EventLog, unsupported: list[str] = (), mutation: bool = False, *,
            proof_inputs: ProofInputs | None = None, recheck_decisions: bool = False,
-           approval_source: Path | None = None) -> pipeline.VerifyOutcome:
+           approval_source: Path | None = None, review_cases: list[list[Any]] | None = None) -> pipeline.VerifyOutcome:
     helpers = {}
     if prove and model is not None and model.provenance == "py2lean" and "def fn_" in model.text:
         source = (approval_source or snap_path).resolve()
@@ -90,7 +90,7 @@ def finish(store: Store, run_id: str, snap_path: Path, snapshot: Snapshot, contr
                     helpers[sources[path], function] = helper
     out = pipeline.verify(snap_path, snapshot, contract, model, approved=approved, build_root=store.build, cfg=cfg,
                           prove=prove, proof_agent=proof_agent, log=log, mutation=mutation, proof_inputs=proof_inputs,
-                          approved_helpers=helpers)
+                          approved_helpers=helpers, review_cases=review_cases)
     out.result.unsupported = list(unsupported)
     if unsupported and out.result.verdict in ("tested", "open"):
         out.result.summary += " (Lean model unavailable: unsupported Python)"
@@ -99,7 +99,7 @@ def finish(store: Store, run_id: str, snap_path: Path, snapshot: Snapshot, contr
     if out.result.verdict != "violation" and any(p.status.startswith("proved") for p in out.result.proofs):
         cert = store.root / "certificates" / f"{contract.function}-{snapshot.revision[:8]}-{contract.revision[:8]}"
         write_certificate(cert, out.result, contract, model, snapshot, out.attempts, out.cases)
-        out.result.certificate = str(cert.relative_to(store.repo))
+        out.result.certificate = str(cert.relative_to(store.repo) if cert.is_relative_to(store.repo) else cert)
     rd = store.run_dir(run_id)
     (rd / "result.json").write_text(out.result.model_dump_json(indent=2), encoding="utf-8")
     log("result", verdict=out.result.verdict, certificate=out.result.certificate)
@@ -213,7 +213,7 @@ def check_decisions(store: Store, out: pipeline.VerifyOutcome, contract: Contrac
 
 def check(store: Store, path: Path, function: str, *, cfg: EvidenceConfig | None = None, prove: bool = True,
           use_agent: bool = False, replay: bool = False, mutation: bool = False,
-          proof_inputs: ProofInputs | None = None) -> pipeline.VerifyOutcome:
+          proof_inputs: ProofInputs | None = None, review_cases: list[list[Any]] | None = None) -> pipeline.VerifyOutcome:
     """Re-check a (later) revision against the approved contract and every saved decision."""
     cfg = cfg or EvidenceConfig()
     saved = store.approved_contract(function)
@@ -237,7 +237,7 @@ def check(store: Store, path: Path, function: str, *, cfg: EvidenceConfig | None
         from .agents.proof import make_proof_agent
         proof_agent = make_proof_agent(store, replay=replay, log=log, approver=default_approver())
     out = finish(store, run_id, path, snapshot, contract, model, True, cfg, prove, proof_agent, log, unsupported,
-                 mutation=mutation, proof_inputs=proof_inputs, recheck_decisions=True)
+                 mutation=mutation, proof_inputs=proof_inputs, recheck_decisions=True, review_cases=review_cases)
     terminal.result(out.result, contract)
     save_report(store, run_id, contract, out)
     return out

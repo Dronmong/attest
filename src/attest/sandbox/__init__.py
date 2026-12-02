@@ -1,6 +1,7 @@
 """The isolation boundary for Lean builds and code under test.
 
-Mode is chosen by ATTEST_SANDBOX: "appcontainer" (default on Windows) or "off".
+Mode is chosen by ATTEST_SANDBOX: "appcontainer" (default on Windows), "docker" on Linux, or "off".
+Linux workers receive only read-only input and runtime mounts and bounded temporary storage.
 With the sandbox on, every Lean elaboration, oracle run, proof check, and Python
 test run happens inside a Windows AppContainer with no network access, in a
 work directory under %LOCALAPPDATA%\\attest\\sandbox-work. The only other things
@@ -60,8 +61,7 @@ def python_exe() -> Path:
 
 
 def prepare() -> bool:
-    """Create the AppContainer profile and grant the minimum access. Returns False (and disables
-    the sandbox with a warning) if the platform refuses."""
+    """Prepare the configured worker boundary. Explicit Linux isolation fails closed."""
     global _prepared, _failed
     selected = mode()
     if selected == "docker":

@@ -26,9 +26,9 @@ def _atomic_write(path: Path, text: str) -> None:
 
 
 class Store:
-    def __init__(self, repo: Path):
+    def __init__(self, repo: Path, *, policy_repo: Path | None = None):
         self.repo = Path(repo).resolve()
-        self.root = self.repo / ".attest"
+        self.root = (policy_repo.resolve() if policy_repo is not None else self.repo) / ".attest"
         self.root.mkdir(parents=True, exist_ok=True)
 
     # ------------------------------------------------------------------ dirs

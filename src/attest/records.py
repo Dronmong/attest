@@ -301,6 +301,7 @@ class Result(BaseModel):
     unsupported: list[str] = Field(default_factory=list)
     certificate: str = ""
     signals: dict[str, Any] = Field(default_factory=dict)
+    timing: dict[str, float | int | None] = Field(default_factory=dict)
     verdict: Literal["verified", "violation", "tested", "open", "unsupported", "error"] = "open"
     summary: str = ""
     cost_usd: float = 0.0

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import perf_counter
 from typing import Any, Callable
 
 from .evidence.engine import Evidence, EvidenceConfig
@@ -61,7 +62,8 @@ def verify(snapshot_path: Path, snapshot: Snapshot, contract: Contract, model: L
            approved: bool, build_root: Path, cfg: EvidenceConfig | None = None, prove: bool = True,
            proof_agent: ProofAgent | None = None, assumptions: list[Assumption] = (),
            log: Callable[..., None] | None = None, mutation: bool = False,
-           proof_inputs: ProofInputs | None = None, approved_helpers: dict[tuple[str, str], Contract] | None = None
+           proof_inputs: ProofInputs | None = None, approved_helpers: dict[tuple[str, str], Contract] | None = None,
+           review_cases: list[list[Any]] | None = None,
            ) -> VerifyOutcome:
     if proof_inputs is not None and not prove:
         raise ValueError("supplied proofs require proof checking")
@@ -72,13 +74,16 @@ def verify(snapshot_path: Path, snapshot: Snapshot, contract: Contract, model: L
                  model_provenance=model.provenance if model else "")
     ev = Evidence(contract, snapshot_path, model, build_root, cfg, snapshot=snapshot)
     log("checks_started", source=snapshot.revision, contract=contract.revision)
-    res.tests = ev.run()
+    checks_started = perf_counter()
+    res.tests = ev.run(review_cases=review_cases)
     res.translation = ev.translation_check()
     gap, clauses = behavior_gap(ev)
     res.signals.update(behavior_gap=gap, clauses=clauses)
     if ev.cfg.check_determinacy:
         res.signals["determinacy"] = determinacy(ev)
     violation = any(t.failed for t in res.tests)
+    res.timing.update(checks_seconds=perf_counter() - checks_started,
+                      first_witness_seconds=ev.first_witness_seconds)
     log("checks_done", failed=sum(t.failed for t in res.tests), cases=sum(t.cases for t in res.tests))
     if mutation and not violation:
         from .evidence.mutation import run_mutation
@@ -87,6 +92,7 @@ def verify(snapshot_path: Path, snapshot: Snapshot, contract: Contract, model: L
         log("mutation_done", score=mr.as_dict()["score"], survived=len(mr.survivors))
 
     attempts: dict[str, ProofAttempt] = {}
+    proofs_started = perf_counter()
     translation_ok = (res.translation is not None and res.translation.cases > 0
                       and res.translation.agreed == res.translation.cases)
     if model is not None and prove:
@@ -139,6 +145,10 @@ def verify(snapshot_path: Path, snapshot: Snapshot, contract: Contract, model: L
     elif supplied:
         res.proofs.extend(ProofResult(clause_id=clause, status="skipped", method="supplied tactics",
                                      detail="A Lean model is required to check this proof.") for clause in supplied)
+
+    res.timing.update(proof_seconds=perf_counter() - proofs_started if model is not None and prove else 0,
+                      python_seconds=ev.python_seconds, python_runs=ev.python_runs,
+                      oracle_seconds=ev.oracle.process_seconds, oracle_runs=ev.oracle.process_calls)
 
     proved = {p.clause_id for p in res.proofs if p.status in ("proved", "proved-assuming")}
     if violation:

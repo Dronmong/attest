@@ -34,4 +34,7 @@ jobs:
       - name: Test Linux isolation
         run: uv run --python 3.12 --managed-python pytest -q tests/test_linux_sandbox.py
       - name: Verify approved Python functions with Lean
-        run: attest ci --repo examples/ci --require-proofs
+        run: |
+          mkdir -p "$RUNNER_TEMP/attest-candidate"
+          cp examples/ci/*.py "$RUNNER_TEMP/attest-candidate/"
+          attest ci --repo "$RUNNER_TEMP/attest-candidate" --policy-repo examples/ci --require-proofs
