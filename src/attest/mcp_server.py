@@ -130,7 +130,8 @@ def build_server():
 
     @server.tool(description="Record the developer's answer to an open question. `accepted_json` is a JSON array of "
                              "every acceptable output for the question's input. scope: 'example' (this input only) "
-                             "or 'rule' (apply the option's general rule; only when the developer says so).")
+                             "or 'rule' (apply the option's general rule; only when the developer says so). If the "
+                             "rule changes draft examples, relay the review and pass its ID only after approval.")
     def attest_answer(target: str, question_id: str, accepted_json: str, scope: str = "example",
                       approve_example_changes: str = "") -> dict:
         from .agents import spec
@@ -142,7 +143,7 @@ def build_server():
         from .records import Contract, sha
         path, fn = _split(target)
         store = _store(path)
-        c = Contract.model_validate_json(_draft_path(store, fn).read_text(encoding="utf-8"))
+        c = Contract.model_validate_json(_draft_path(store, fn).read_text(encoding="utf-8")).finalize()
         q = next((x for x in c.open_questions if x.id == question_id), None)
         if q is None:
             return {"error": f"no open question {question_id}"}
@@ -177,7 +178,7 @@ def build_server():
             if narrowed and not problems:
                 changes = [asdict(ex) for ex in narrowed]
                 review_id = sha([c.revision, q.model_dump(mode="json"), accepted, clause.lean, changes,
-                                 [decision.id for decision in decisions]])
+                                 [decision.model_dump(mode="json") for decision in decisions]])
                 if approve_example_changes != review_id:
                     return {"status": "needs_developer", "review_id": review_id, "rule": clause.english,
                             "lean": clause.lean, "preview": asdict(preview), "narrowed_examples": changes,

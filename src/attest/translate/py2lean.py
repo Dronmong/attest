@@ -1078,6 +1078,8 @@ class Translator:
             raise _bad(s, "range() loops bind a single variable")
         var = s.target.id if isinstance(s.target, ast.Name) else ""
         if is_range:
+            if self.range_shadowed or "range" in ctx.env:
+                raise _bad(it, "a shadowed range() is outside the loop subset")
             a = it.args
             if not 1 <= len(a) <= 3 or it.keywords:
                 raise _bad(s, "range() takes 1 to 3 arguments")
@@ -1275,6 +1277,15 @@ def _translate_source(snap: Snapshot, sig: Signature, *, named_errors: bool) -> 
         if function not in functions:
             raise Unsupported(f"no supported signature for `{function}`")
     else:
+        # An unresolved import cannot supply the meaning of a modeled built-in call.
+        builtins_used = {n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
+        modeled_builtins = {"len", "abs", "min", "max", "sum", "list", "sorted", "range"} & builtins_used
+        for node in tree.body:
+            if isinstance(node, (ast.Import, ast.ImportFrom)) and any(
+                (a.asname or a.name.split(".")[0]) in modeled_builtins or (a.name == "*" and modeled_builtins)
+                for a in node.names
+            ):
+                raise _bad(node, "an unresolved import may shadow a modeled Python built-in")
         for name, node in defs.items():
             try:
                 functions[name] = (node, sig if name == function else signature_of(source, name))
@@ -1300,8 +1311,10 @@ def _translate_source(snap: Snapshot, sig: Signature, *, named_errors: bool) -> 
         path = paths.get(name, "")
         keys = bindings.get(path)
         visible = {local: functions[key] for local, key in keys.items() if key in functions} if keys is not None else functions
-        active_range = module_range or (fn.name, fn.lineno) in local_range if keys is None else any(
-            isinstance(node, ast.Name) and node.id == "range" and isinstance(node.ctx, ast.Store) for node in ast.walk(fn))
+        active_range = module_range or (fn.name, fn.lineno) in local_range
+        if keys is not None:
+            active_range = any(isinstance(node, ast.Name) and node.id == "range" and isinstance(node.ctx, ast.Store)
+                               for node in ast.walk(fn))
         tr = Translator(fn, fsig, visible, counter, name="model" if name == function else f"fn_{name}",
                         named_errors=named_errors, records=records,
                         range_shadowed=active_range, sorted_shadowed=module_sorted if keys is None else False,

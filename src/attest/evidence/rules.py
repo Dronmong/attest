@@ -40,28 +40,28 @@ class ExampleNarrowing:
 def narrow_inferred_examples(contract: Contract, clause_id: str,
                              build_root: Path) -> tuple[Contract, list[ExampleNarrowing]]:
     """Prepare reviewable edits to generated examples, leaving confirmed examples intact."""
-    draft = [ex for ex in contract.examples if ex.source in {"inferred", "brief", "docstring"}
-             and not ex.out_of_domain and ex.accepted]
+    draft = [(index, ex) for index, ex in enumerate(contract.examples)
+             if ex.source in {"inferred", "brief", "docstring"} and not ex.out_of_domain and ex.accepted]
     if not draft:
         return contract, []
-    rows = [(ex.args, out, False) for ex in draft for out in ex.accepted]
+    rows = [(ex.args, out, False) for _, ex in draft for out in ex.accepted]
     try:
         verdicts = iter(Oracle(contract, None, build_root).evaluate(rows))
     except (GateError, OracleError, ValueError):
         return contract, []  # The draft validator reports the failure.
     ids = {c.id for c in contract.post}
     changes = {}
-    for ex in draft:
+    for index, ex in draft:
         checks = [next(verdicts) for _ in ex.accepted]
         if any(v.error or not v.in_domain or v.clauses.keys() != ids
                or (v.failed and v.failed != [clause_id]) for v in checks):
             continue
         remaining = [out for out, v in zip(ex.accepted, checks) if not v.failed]
         if len(remaining) < len(ex.accepted):
-            changes[id(ex)] = ExampleNarrowing(ex.args, ex.accepted, remaining, ex.source)
+            changes[index] = ExampleNarrowing(ex.args, ex.accepted, remaining, ex.source)
     examples = []
-    for ex in contract.examples:
-        change = changes.get(id(ex))
+    for index, ex in enumerate(contract.examples):
+        change = changes.get(index)
         if change is None:
             examples.append(ex)
         elif change.after:

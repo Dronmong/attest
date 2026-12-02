@@ -16,8 +16,8 @@ def import_path(node: ast.ImportFrom, entry: str) -> tuple[str, ...]:
     package = PurePosixPath(entry).parts[:-1]
     if node.level > len(package):
         return ()
-    return (*package[:len(package) - node.level + 1], *(node.module or "").split(".")) if node.module else (
-        package[:len(package) - node.level + 1])
+    parts = tuple(node.module.split(".")) if node.module else ()
+    return (*package[:len(package) - node.level + 1], *parts)
 
 
 def module_candidates(parts: tuple[str, ...]) -> tuple[str, ...]:
@@ -29,7 +29,7 @@ def module_candidates(parts: tuple[str, ...]) -> tuple[str, ...]:
 
 def snapshot_of(path: Path, function: str, label: str = "", *, boundary: Path | None = None,
                 read: Callable[[Path], str | None] | None = None) -> Snapshot:
-    path = path.absolute()
+    path = path.resolve() if read is None else path.absolute()
     boundary = boundary.resolve() if boundary is not None and path.is_relative_to(boundary.resolve()) else None
 
     def read_local(file: Path) -> str | None:

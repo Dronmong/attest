@@ -150,7 +150,7 @@ def test_rule_review_shows_brief_conflicts_and_protects_saved_answers(tmp_path, 
 
     store = Store(tmp_path / "existing")
     prior = Decision(id="prior", function="bucket", question="Where is -3?", args=[-3, 2], accepted=[-1],
-                     answered_by="developer", contract_revision=c.revision, run_id="old")
+                     scope="example", answered_by="developer", contract_revision=c.revision, run_id="old")
     store.save_decision(prior)
     reviewer = Reviewer(True)
     settled, _ = session.settle(store, "test", c, reviewer, lambda *a, **kw: None, rule_context="brief")

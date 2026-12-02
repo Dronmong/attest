@@ -10,7 +10,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import PurePosixPath
 
 from ..pysource import SourceError, signature_of
-from ..pytypes import UnsupportedType
+from ..pytypes import UnsupportedType, parse_type
 from ..records import Signature, Snapshot, sha
 from ..sources import import_path, module_candidates
 
@@ -51,8 +51,12 @@ def project_bindings(snap: Snapshot, signature: Signature, unsupported: type[Exc
                 actual = signature_of(source, node.name)
             except (SourceError, UnsupportedType):
                 continue  # An untyped function is never a usable binding.
-            sig = signature if path == snap.entry and node.name == snap.function else actual
-            functions[key] = ModuleFunction(path, node, sig)
+            if path == snap.entry and node.name == snap.function:
+                expected = [(p.name, parse_type(p.py_type)) for p in signature.params]
+                declared = [(p.name, parse_type(p.py_type)) for p in actual.params]
+                if expected != declared or parse_type(signature.returns) != parse_type(actual.returns):
+                    raise unsupported(f"{path}::{node.name} does not match the approved type signature")
+            functions[key] = ModuleFunction(path, node, actual)
 
     def resolve(parts: tuple[str, ...]) -> str | None:
         if any(f"{'/'.join(parts[:i])}/__init__.py" not in files for i in range(1, len(parts))):
